@@ -3,7 +3,8 @@ import { logSessionEvent, makeEvent } from "../logging/session-logger";
 import { supabase as supabaseService } from "../db/supabase";
 import { getTenantIdForUser } from "../db/agents";
 import { getPatientById } from "../db/patients";
-import { getProviderById } from "../db/providers";
+import { getProviderById, listProvidersForTenant } from "../db/providers";
+import { isProviderId, matchProviderRef } from "./provider-ref";
 import {
   AppointmentConflictError,
   bookAppointment,
@@ -405,11 +406,37 @@ export async function commitHeldBooking(
   return appointment;
 }
 
+/** Appointment tools that take a providerId. */
+const PROVIDER_TOOLS = new Set(["check_appointment_availability", "book_appointment"]);
+
+/**
+ * Turns the model's providerId into the clinic's real one when it wrote a name instead ("dr_rohan_mehta"), see
+ * lib/agent/provider-ref.ts. Returns an error result for the model (with the real ids) when no single doctor fits.
+ */
+async function resolveProviderArg(args: Record<string, any>, clientId: string): Promise<string | null> {
+  const ref = String(args.providerId ?? "").trim();
+  if (isProviderId(ref)) return null;
+  const tenantId = await getTenantIdForUser(supabaseService, clientId).catch(() => null);
+  const providers = tenantId ? await listProvidersForTenant(supabaseService, tenantId, { status: "active" }).catch(() => []) : [];
+  const match = matchProviderRef(ref, providers);
+  if (match) {
+    console.log(`[Tools] providerId "${ref}" → ${match.name} (${match.id})`);
+    args.providerId = match.id;
+    return null;
+  }
+  return JSON.stringify({
+    error: `"${ref}" is not a providerId. Call the tool again with one of these exact providerId values.`,
+    providers: providers.map((p) => ({ providerId: p.id, name: p.name })),
+  });
+}
+
 export async function dispatchToolCall(name: string, args: Record<string, any>, context: ToolCallContext): Promise<string> {
   const { clientId, sessionId, userId } = context;
   const loggedArguments = name.startsWith("mcp_") ? { redacted: true, keys: Object.keys(args).slice(0, 30) } : args;
   try {
     let result: string;
+    const providerError = PROVIDER_TOOLS.has(name) ? await resolveProviderArg(args, clientId) : null;
+    if (providerError) return providerError;
     switch (name) {
       case "check_availability": {
         const isAvail = await checkAvailability(args.date, args.time, clientId);
