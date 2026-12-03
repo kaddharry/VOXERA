@@ -247,7 +247,7 @@ export function LiveCallMonitor({
           <Volume2 className="w-8 h-8 mx-auto mb-2 opacity-40" />
           <p className="text-[13.5px]">No active calls streaming at the moment.</p>
           <p className="text-[11.5px] mt-1">
-            <a href="/admin/try-call" className="text-[var(--color-accent-violet)] hover:underline">Try a call</a> or receive a phone call to monitor the live stream.
+            Receive a phone call to monitor the live stream.
           </p>
         </div>
       )}
