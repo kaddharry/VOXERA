@@ -148,6 +148,15 @@ export function actionsContext(sessionId: string): string | undefined {
   return lines.length ? ["ACTIONS ON THIS CALL (background worker):", ...lines].join("\n") : undefined;
 }
 
+/** Waits (up to timeoutMs) for this call's still-running actions, e.g. a booking started just before hang-up. */
+export async function waitForActions(sessionId: string, timeoutMs = 15_000): Promise<void> {
+  const running = (boards.get(sessionId) ?? []).filter((r) => r.status === "running").map((r) => r.promise);
+  if (!running.length) return;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  await Promise.race([Promise.allSettled(running), new Promise((res) => { timer = setTimeout(res, timeoutMs); })]);
+  if (timer) clearTimeout(timer);
+}
+
 export function clearActions(sessionId: string): void {
   boards.delete(sessionId);
   listeners.delete(sessionId);

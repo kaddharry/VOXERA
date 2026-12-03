@@ -41,6 +41,7 @@ import { dispatchToolCall } from "../../lib/agent/tools";
 import { buildCarePlanContext } from "../../lib/agent/care-plan";
 import { generateCallSummary, parseSummary } from "../../lib/agent/call-summary";
 import { applyCallMedicationReports } from "../../lib/agent/adherence";
+import { finishCallBookings } from "../../lib/agent/deferred-bookings";
 
 const OWNER = "owner-1";
 const DOC_A = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa";
@@ -122,6 +123,8 @@ describe("user story: from admin setup to the next call", () => {
     log("tel-5", "The pain is unbearable and my leg is swollen");
     const serious = JSON.parse(await dispatchToolCall("book_appointment", { providerId: DOC_A, startsAt: slot(3, 11), durationMinutes: 30, severity: "serious", clinicalReason: "unbearable pain, swollen leg" }, call("tel-5")));
     expect(serious.success).toBe(true);
+    // The slot is held during the call and written once the caller hangs up.
+    await finishCallBookings("tel-5");
     // …and an older routine visit someone booked by hand lands on the same day.
     db.tables.appointments.push({ id: "old-routine", tenant_id: "t1", client_id: OWNER, provider_id: DOC_A, patient_id: "pt1", starts_at: new Date(Date.parse(slot(3, 14))).toISOString(), ends_at: new Date(Date.parse(slot(3, 14)) + 1_800_000).toISOString(), status: "scheduled", visit_type: "consultation", severity: "routine", priority_score: 20, booked_via: "staff" });
 

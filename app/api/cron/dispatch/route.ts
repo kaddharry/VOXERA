@@ -2,6 +2,7 @@ import { NextRequest, NextResponse } from "next/server";
 import { runScheduledDispatch } from "../../../../lib/scheduler/dispatcher";
 import { runDueJobs } from "../../../../lib/jobs/background-jobs";
 import { POST_CALL_JOB, runPostCallJob } from "../../../../lib/telephony/post-call";
+import { DEFERRED_BOOKING_JOB, runDeferredBookingJob } from "../../../../lib/agent/deferred-bookings";
 import { recoverTelephonyState } from "../../../../lib/telephony/call-coordination";
 import { reportMissingEnvOnce } from "../../../../lib/env";
 
@@ -39,7 +40,7 @@ export async function GET(req: NextRequest) {
 
   try {
     const recovered = await recoverTelephonyState();
-    const jobs = await runDueJobs({ [POST_CALL_JOB]: runPostCallJob }, 5);
+    const jobs = await runDueJobs({ [POST_CALL_JOB]: runPostCallJob, [DEFERRED_BOOKING_JOB]: runDeferredBookingJob }, 5);
     const dispatch = await runScheduledDispatch();
     console.info(JSON.stringify({ service: "cron", event: "cron_dispatch_done", recovered, jobsClaimed: jobs.claimed, ...dispatch }));
     return NextResponse.json({ ok: true, recovered, jobsClaimed: jobs.claimed, ...dispatch });

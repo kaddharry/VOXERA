@@ -8,6 +8,7 @@
  *     reach Twilio afterward.
  */
 import { describe, it, expect, vi, beforeEach } from "vitest";
+import { CONFIG } from "../../lib/config";
 
 vi.mock("../../lib/deepgram/client", () => ({ getDeepgram: vi.fn() }));
 
@@ -476,7 +477,7 @@ describe("TelephonyStreamHandler — caller continues after a pause", () => {
     expect(turns[1].signal.aborted).toBe(true);
   });
 
-  it("doesn't merge once the agent has started speaking — the caller interrupts instead", async () => {
+  it("an interruption after the agent has been talking a while is a new request, not a continuation", async () => {
     const turns: string[] = [];
     handleTurnMock.mockImplementation((input: any, opts: any) => {
       turns.push(input.transcript);
@@ -486,14 +487,64 @@ describe("TelephonyStreamHandler — caller continues after a pause", () => {
 
     const mockWs = makeMockWs();
     await startCall(mockWs);
-
-    capturedOnTranscript!("how are my results", true);
-    await new Promise((r) => setTimeout(r, 5));
-    capturedOnTranscript!("never mind", true);
-    await new Promise((r) => setTimeout(r, 5));
+    const realNow = Date.now.bind(Date);
+    let skew = 0;
+    const nowSpy = vi.spyOn(Date, "now").mockImplementation(() => realNow() + skew);
+    try {
+      capturedOnTranscript!("how are my results", true);
+      await new Promise((r) => setTimeout(r, 5));
+      skew = CONFIG.stt.continuationWindowMs + 2000; // the agent has been speaking for a while
+      capturedOnTranscript!("never mind", true);
+      await new Promise((r) => setTimeout(r, 5));
+    } finally {
+      nowSpy.mockRestore();
+    }
 
     expect(turns).toEqual(["how are my results", "never mind"]);
     expect(sentEventTypes(mockWs)).toContain("clear");
+  });
+
+  it("pause → agent starts answering → caller carries on: ONE reply to the whole sentence", async () => {
+    const turns: Array<{ transcript: string; signal: AbortSignal }> = [];
+    handleTurnMock.mockImplementation((input: any, opts: any) => {
+      turns.push({ transcript: input.transcript, signal: opts.abortSignal });
+      opts.onReplyChunk("Sure, one moment.");
+      return new Promise(() => {});
+    });
+
+    const mockWs = makeMockWs();
+    await startCall(mockWs);
+
+    capturedOnTranscript!("I need to book an appointment for tomorrow", true);
+    await new Promise((r) => setTimeout(r, 5));
+    // The agent has just started talking; the caller wasn't finished.
+    capturedOnTranscript!("at 9 pm", true);
+    await new Promise((r) => setTimeout(r, 5));
+
+    expect(sentEventTypes(mockWs)).toContain("clear"); // the half-answer stops at once
+    expect(turns.map((t) => t.transcript)).toEqual([
+      "I need to book an appointment for tomorrow",
+      "I need to book an appointment for tomorrow at 9 pm",
+    ]);
+    expect(turns[0].signal.aborted).toBe(true);
+    expect(turns[1].signal.aborted).toBe(false);
+  });
+
+  it("the continuation is used once: the sentence after it is answered on its own", async () => {
+    const turns: string[] = [];
+    let n = 0;
+    handleTurnMock.mockImplementation((input: any, opts: any) => {
+      turns.push(input.transcript);
+      if (n++ < 1) opts.onReplyChunk("Sure.");
+      return Promise.resolve({ reply: "ok", trace: { emotion: { current: { label: "neutral" } }, agent: undefined } });
+    });
+    const mockWs = makeMockWs();
+    await startCall(mockWs);
+    capturedOnTranscript!("book me for Friday", true);
+    await new Promise((r) => setTimeout(r, 5));
+    capturedOnTranscript!("thanks", true);
+    await new Promise((r) => setTimeout(r, 5));
+    expect(turns).toEqual(["book me for Friday", "thanks"]);
   });
 });
 

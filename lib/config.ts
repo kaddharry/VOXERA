@@ -86,6 +86,16 @@ export const CONFIG = {
     completeHoldMs: 250,
     uncertainHoldMs: 650,
     incompleteHoldMs: 1500,
+    // Gnani: if its VAD heard the caller start again during the hold but no
+    // words follow (a cough, a breath), finish the turn after this long anyway.
+    gnaniResumeFallbackMs: 2500,
+    // A caller who pauses, hears the agent begin to answer, and carries on
+    // talking within this long of the turn starting was still mid-sentence:
+    // the two halves are answered as ONE sentence instead of two replies
+    // (lib/realtime/turn-continuation.ts).
+    continuationWindowMs: 3000,
+    // …provided the rest of the sentence arrives within this long.
+    continuationKeepMs: 15000,
   },
   // Local, in-process voice-activity detection on the caller's inbound audio
   // (lib/audio/vad.ts) — no network round trip, so it reacts in 20ms frames
