@@ -45,6 +45,11 @@ export class DeepgramSpeakStream {
     this.onAudioChunk = cb;
   }
   private onFlushed?: (sequenceId: number) => void;
+  private onSegmentDone?: () => void;
+  /** Fires when the audio for one sendText()+flush() is complete (Deepgram's "Flushed") — the clause boundary. */
+  public setSegmentDoneHandler(cb: (() => void) | undefined): void {
+    this.onSegmentDone = cb;
+  }
   private onError?: (err: Error) => void;
   private closed = false;
 
@@ -88,7 +93,10 @@ export class DeepgramSpeakStream {
         }
         try {
           const msg = JSON.parse(data.toString());
-          if (msg.type === "Flushed" && this.onFlushed) this.onFlushed(msg.sequence_id);
+          if (msg.type === "Flushed") {
+            this.onFlushed?.(msg.sequence_id);
+            this.onSegmentDone?.();
+          }
           else if (msg.type === "Warning") console.warn("[Deepgram Speak] Warning:", msg.description);
         } catch {
           // ignore malformed control frames

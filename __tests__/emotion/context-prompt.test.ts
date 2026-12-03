@@ -157,7 +157,9 @@ describe("buildLLMContext — system prompt contains persona section", () => {
     expect(ctx.system.toLowerCase()).toContain("safety");
   });
 
-  it("persona section appears BEFORE core rules (highest priority)", () => {
+  // The prompt runs from stable (cacheable prefix) to per-turn: the persona changes every turn, so it sits after the
+  // CORE RULES in the "THIS TURN" section, still marked as the highest priority.
+  it("persona section is in the per-turn part, after the stable core rules, and keeps its priority", () => {
     const ctx = buildLLMContext({
       userId: "U-001",
       clientId: "C-001",
@@ -166,9 +168,12 @@ describe("buildLLMContext — system prompt contains persona section", () => {
       emotion: makeEmotion("neutral"),
       policy: defaultPolicy,
     });
-    const personaIdx = ctx.system.indexOf("EMOTIONAL PERSONA");
-    const coreRulesIdx = ctx.system.indexOf("CORE RULES");
-    expect(personaIdx).toBeLessThan(coreRulesIdx);
+    const personaIdx = ctx.system.indexOf("=== EMOTIONAL PERSONA (HIGHEST PRIORITY) ===");
+    const coreRulesIdx = ctx.system.indexOf("=== CORE RULES ===");
+    const thisTurnIdx = ctx.system.indexOf("=== THIS TURN");
+    expect(coreRulesIdx).toBeGreaterThanOrEqual(0);
+    expect(thisTurnIdx).toBeGreaterThan(coreRulesIdx);
+    expect(personaIdx).toBeGreaterThan(thisTurnIdx);
   });
 });
 

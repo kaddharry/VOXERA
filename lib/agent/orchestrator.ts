@@ -180,6 +180,10 @@ export interface HandleTurnOpts {
    * clause as it streams in, instead of only finding out the emotion/
    * policy once the whole turn (and all its audio) is already done. */
   onEmotionResolved?: (emotion: EmotionLabel, policy: PolicyDirectives) => void;
+  /** Speculative turn: resolves true when the call handler confirms the caller really finished with exactly this
+   * sentence, false when it is discarded. Until then nothing is written anywhere (see the top of handleTurn) and
+   * tools that act on the world wait; the reply itself streams through onReplyChunk for the handler to hold. */
+  commitGate?: Promise<boolean>;
   /** When true, this call never awaits the diagnostics engine breakdown
    * before returning — handleTurn() resolves the instant the reply/guard
    * work is done, full stop, regardless of how long the (capped but still
@@ -207,6 +211,29 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
   const turnStart = Date.now();
   const ts = turnStart;
   const sttConf = input.sttConfidence ?? 1;
+
+  // Speculative turn (lib/realtime/speculative-turn.ts): the reply is prepared while the caller may still be
+  // finishing their sentence. Nothing may leave a trace until the call handler confirms the turn — every write
+  // below (history, logs, live events, alerts, memory, persona state, tools) waits for the gate and is dropped if
+  // the turn is discarded. Without a gate, everything runs straight away as before.
+  const gate = opts?.commitGate;
+  let gateOpen = !gate;
+  void gate?.then((ok) => { gateOpen = ok; });
+  const effect = (fn: () => unknown): void => {
+    if (!gate) { void fn(); return; }
+    void gate.then((ok) => { if (ok) void fn(); });
+  };
+  const confirmed = async (): Promise<void> => {
+    if (gate && !(await gate)) throw new DOMException("Speculative turn discarded", "AbortError");
+  };
+  const logEvent = (event: Parameters<typeof logSessionEvent>[0]): Promise<void> => { effect(() => logSessionEvent(event)); return Promise.resolve(); };
+  const emitEvent = (...a: Parameters<typeof emitSessionEvent>): Promise<void> => {
+    // Live "typing" deltas from a turn that isn't confirmed yet are simply not shown.
+    if (a[1] === "transcript_delta" && !gateOpen) return Promise.resolve();
+    effect(() => emitSessionEvent(...a));
+    return Promise.resolve();
+  };
+  const raiseAlert = (...a: Parameters<typeof raiseCallAlert>): Promise<void> => { effect(() => raiseCallAlert(...a)); return Promise.resolve(); };
 
   // Resolve a custom Agent Builder agent before anything else keys off
   // clientId — the agent's owning tenant becomes the effective clientId for
@@ -261,12 +288,13 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
       `patterns=[${inputGuard.patterns.join(", ")}]): "${input.transcript.slice(0, 80)}..."`
     );
 
-    void logSessionEvent(makeEvent(evBase, "input_guard", {
+    void logEvent(makeEvent(evBase, "input_guard", {
       safe: false,
       threatScore: inputGuard.threatScore,
       patterns: inputGuard.patterns,
     }));
 
+    await confirmed();
     const deflection = inputGuard.deflection ?? "I'm sorry, could you rephrase that?";
     const agentTurn: Utterance = {
       id: nanoid(8),
@@ -393,7 +421,9 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
   };
   // The history write and the three vector searches don't depend on each
   // other; only stm.get() below needs the write to have landed.
-  const userTurnPushed = stm.push(input.sessionId, userTurn, input.clientId);
+  const userTurnPushed: Promise<unknown> = gate
+    ? gate.then((ok) => (ok ? stm.push(input.sessionId, userTurn, input.clientId) : undefined))
+    : stm.push(input.sessionId, userTurn, input.clientId);
 
   // Single shared candidate fetch for all three memory tiers — this used to
   // be a separate LTM_user/MTM search here (just for the novelty score
@@ -418,8 +448,10 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
   const ltmUserAll = ltmUserCandidates.map((r) => r.rec);
   const mtmExisting = mtmCandidates.map((r) => r.rec);
 
-  await userTurnPushed;
-  const sttHistory = await stm.get(input.sessionId);
+  if (!gate) await userTurnPushed;
+  // A speculative turn's caller sentence isn't in the history yet (it is written on confirmation): add it locally.
+  const storedHistory = await stm.get(input.sessionId);
+  const sttHistory = gate && !storedHistory.some((t) => t.id === userTurn.id) ? [...storedHistory, userTurn] : storedHistory;
   // Said once is enough: the care-team follow-up line must not be repeated after every distressed turn.
   const alreadyOfferedHandoff = sttHistory.some((t) => t.role === "agent" && HANDOFF_OFFER_RE.test(t.text));
   const emotionCtx = buildEmotionContext({
@@ -434,7 +466,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
   // await right before it's actually needed" pattern as the diagnostics
   // promise below. Usually a cache hit (or one small Postgres read), but there's no
   // reason to serialize it ahead of the retrieval/memory-write work either.
-  const personaLockPromise: Promise<PersonaLockResult> = resolvePersonaLock(input.sessionId, emotionCtx);
+  const personaLockPromise: Promise<PersonaLockResult> = resolvePersonaLock(input.sessionId, emotionCtx, gate ? { defer: effect } : undefined);
 
   // ── Phase 1 diagnostic instrumentation (off by default, see CONFIG.emotion.diagnosticMode) ──
   // Fired here but NOT awaited yet — kicked off concurrently with the
@@ -450,7 +482,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
         ltmUser: ltmUserAll,
       }, { textEmoResult, audioSignal: audioEmo, localOnnxResult: textEmoResult.localOnnx }, input.rawAudioPcm16k)
         .then((result) => {
-          void logSessionEvent(makeEvent(evBase, "emotion_diagnostic", result as unknown as Record<string, unknown>));
+          void logEvent(makeEvent(evBase, "emotion_diagnostic", result as unknown as Record<string, unknown>));
           // Live admin monitoring (components/admin/LiveCallMonitor.tsx) —
           // this was previously only logged to the DB, never published to
           // the session's live SSE channel, so the dashboard could only
@@ -458,7 +490,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
           // breakdown. Fire-and-forget, same as every other emitSessionEvent
           // call in this file — `result` is already fully computed here, so
           // this adds no blocking work to the turn.
-          void emitSessionEvent(input.sessionId, "emotion_diagnostic", result as unknown as Record<string, unknown>);
+          void emitEvent(input.sessionId, "emotion_diagnostic", result as unknown as Record<string, unknown>);
           return result;
         })
         .catch((err) => {
@@ -467,13 +499,13 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
         })
     : Promise.resolve(undefined);
 
-  void logSessionEvent(makeEvent(evBase, "utterance", {
+  void logEvent(makeEvent(evBase, "utterance", {
     utteranceId: userTurn.id,
     role: userTurn.role,
     text: userTurn.text,
     sttConfidence: sttConf,
   }));
-  void emitSessionEvent(input.sessionId, "transcript", {
+  void emitEvent(input.sessionId, "transcript", {
     role: "user",
     text: userTurn.text,
     sttConfidence: sttConf,
@@ -527,25 +559,28 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
       };
       userTurn.emotion = finalFused;
     }
-    void logSessionEvent(makeEvent(evBase, "emotion", finalEmotionData));
-    void emitSessionEvent(input.sessionId, "emotion", finalEmotionData);
+    void logEvent(makeEvent(evBase, "emotion", finalEmotionData));
+    void emitEvent(input.sessionId, "emotion", finalEmotionData);
     // Alert on severe feelings. Same call = same alert row (raiseCallAlert merges), so this
     // never duplicates the policy escalation below; priority follows how bad it actually is.
-    if (ALERT_LABELS.has(finalFused.label) && finalFused.confidence >= 0.5) {
-      const key = `${input.sessionId}:${finalFused.label}`;
-      if (!alertedEmotions.has(key)) {
-        if (alertedEmotions.size > 2000) alertedEmotions.clear();
-        alertedEmotions.add(key);
-        void raiseCallAlert(supabaseService, {
-          clientId: evBase.clientId,
-          patientId: input.patientId ?? null,
-          sessionId: input.sessionId,
-          kind: `Caller sounded ${finalFused.label}`,
-          detail: `"${input.transcript.slice(0, 120)}"`,
-          priority: alertPriority({ label: finalFused.label, intensity: finalFused.intensity, text: input.transcript }),
-        });
+    // Once per call per feeling, and only for a confirmed turn.
+    effect(() => {
+      if (ALERT_LABELS.has(finalFused.label) && finalFused.confidence >= 0.5) {
+        const key = `${input.sessionId}:${finalFused.label}`;
+        if (!alertedEmotions.has(key)) {
+          if (alertedEmotions.size > 2000) alertedEmotions.clear();
+          alertedEmotions.add(key);
+          void raiseAlert(supabaseService, {
+            clientId: evBase.clientId,
+            patientId: input.patientId ?? null,
+            sessionId: input.sessionId,
+            kind: `Caller sounded ${finalFused.label}`,
+            detail: `"${input.transcript.slice(0, 120)}"`,
+            priority: alertPriority({ label: finalFused.label, intensity: finalFused.intensity, text: input.transcript }),
+          });
+        }
       }
-    }
+    });
   });
 
   // Issue #14: Use real acoustic metrics for CAI when available, fall back to heuristics
@@ -560,7 +595,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
 
   // Issue #14: Log acoustic features if available
   if (input.acousticFeatures) {
-    void logSessionEvent(makeEvent(evBase, "acoustic", {
+    void logEvent(makeEvent(evBase, "acoustic", {
       utteranceId: userTurn.id,
       rmsEnergy: input.acousticFeatures.rmsEnergy,
       pitchHz: input.acousticFeatures.pitchHz,
@@ -579,8 +614,8 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
     category: cai.category,
     explanation: cai.explanation,
   };
-  void logSessionEvent(makeEvent(evBase, "cai", caiData));
-  void emitSessionEvent(input.sessionId, "cai", caiData);
+  void logEvent(makeEvent(evBase, "cai", caiData));
+  void emitEvent(input.sessionId, "cai", caiData);
 
   const I = importanceScore({
     text: input.transcript,
@@ -597,9 +632,10 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
   // awaited once the reply is already on its way (see memoryWritePromise below).
   // Nothing goes into the vector store while the embedding model is
   // unavailable (see lib/util/embed.ts): the turn stays in short-term memory.
+  const noMemoryWrite = { tier: "STM" as const, recordId: undefined, merged: false } as Awaited<ReturnType<typeof writeMemory>>;
   const memoryWritePromise: Promise<Awaited<ReturnType<typeof writeMemory>>> = retrievalDegraded
-    ? Promise.resolve({ tier: "STM" as const, recordId: undefined, merged: false } as Awaited<ReturnType<typeof writeMemory>>)
-    : writeMemory({
+    ? Promise.resolve(noMemoryWrite)
+    : (gate ? gate : Promise.resolve(true)).then((ok) => !ok ? noMemoryWrite : writeMemory({
         utterance: userTurn,
         userId: input.userId,
         clientId: input.clientId,
@@ -607,8 +643,8 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
         importance: I,
       }).catch((err) => {
         console.error(`[Orchestrator] Memory write failed for ${input.sessionId}:`, err);
-        return { tier: "STM" as const, recordId: undefined, merged: false } as Awaited<ReturnType<typeof writeMemory>>;
-      });
+        return noMemoryWrite;
+      }));
   const [retrieved] = await Promise.all([
     retrieve(
       {
@@ -641,7 +677,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
   opts?.onEmotionResolved?.(fused.label, policy);
 
   void memoryWritePromise.then((memoryWrite) =>
-    logSessionEvent(makeEvent(evBase, "memory_write", {
+    logEvent(makeEvent(evBase, "memory_write", {
       tier: memoryWrite.tier,
       recordId: memoryWrite.recordId,
       merged: memoryWrite.merged,
@@ -649,7 +685,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
     })),
   );
 
-  void logSessionEvent(makeEvent(evBase, "retrieval", {
+  void logEvent(makeEvent(evBase, "retrieval", {
     mtmIds: retrieved.mtm.map((m) => m.id),
     ltmUserIds: retrieved.ltmUser.map((m) => m.id),
     ltmClientIds: retrieved.ltmClient.map((m) => m.id),
@@ -658,7 +694,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
     timeline: retrieved.timeline,
   }));
 
-  void logSessionEvent(makeEvent(evBase, "policy", {
+  void logEvent(makeEvent(evBase, "policy", {
     utteranceId: userTurn.id,
     acknowledgeFirst: policy.acknowledgeFirst,
     pace: policy.pace,
@@ -668,7 +704,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
   }));
 
   if (policy.escalate !== "none") {
-    void logSessionEvent(makeEvent(evBase, "escalation", {
+    void logEvent(makeEvent(evBase, "escalation", {
       type: policy.escalate,
       reason: policy.notes.join(", ")
     }));
@@ -676,7 +712,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
     // writes to for exhausted/unresolved follow-ups (spec §11.4/§16.10) —
     // a live-call escalation is just as much a human-review case as a
     // scheduler one, and hospital staff shouldn't have to check two places.
-    void raiseCallAlert(supabaseService, {
+    void raiseAlert(supabaseService, {
       clientId: evBase.clientId,
       patientId: input.patientId ?? null,
       sessionId: input.sessionId,
@@ -768,6 +804,8 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
         sessionId: input.sessionId,
         userId: input.userId,
         abortSignal: opts.abortSignal,
+        // Tools act on the world: a speculative turn runs them only once it is confirmed.
+        beforeTool: gate ? confirmed : undefined,
         language: input.language,
         // Reservation tools (check/create/modify/cancel_booking) used to be
         // a single global TOOLS array with no per-agent scoping — every
@@ -799,7 +837,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
         // llm.ts); the guarded "transcript" event below still carries the
         // authoritative final text.
         onRawDelta: (textSoFar) => {
-          void emitSessionEvent(input.sessionId, "transcript_delta", { role: "agent", text: textSoFar });
+          void emitEvent(input.sessionId, "transcript_delta", { role: "agent", text: textSoFar });
         },
         onClause: (rawClause) => {
           const { cleaned, reasons: cleanReasons } = cleanClause(rawClause, llmContext.citations);
@@ -842,6 +880,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
       // per-agent via enabledTools rather than an all-or-nothing flag.
       useTools: !resolvedAgent || (resolvedAgent.enabledTools?.length ?? 0) > 0,
       enabledTools: resolvedAgent ? resolvedAgent.enabledTools ?? [] : undefined,
+      beforeTool: gate ? confirmed : undefined,
       patientId: input.patientId,
       callerNumber: input.callerNumber,
       language: input.language,
@@ -873,6 +912,9 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
     unannounceSince(input.sessionId, llmStart);
     throw new DOMException("Turn cancelled before its reply was used", "AbortError");
   }
+  // A speculative turn ends here unless the call handler confirmed it; its caller sentence goes into history first.
+  await confirmed();
+  await userTurnPushed;
 
   const agentTurn: Utterance = {
     id: nanoid(8),
@@ -881,12 +923,12 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
     ts: Date.now(),
   };
   await stm.push(input.sessionId, agentTurn, input.clientId);
-  void emitSessionEvent(input.sessionId, "transcript", {
+  void emitEvent(input.sessionId, "transcript", {
     role: "agent",
     text: guarded.cleaned,
   });
 
-  void logSessionEvent(makeEvent(evBase, "guard", {
+  void logEvent(makeEvent(evBase, "guard", {
     ok: guarded.ok,
     reasons: guarded.reasons,
   }));
@@ -910,7 +952,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
             ? "CLIENT (knowledge base)"
             : "unknown"
       : null;
-    void emitSessionEvent(input.sessionId, "retrieval", {
+    void emitEvent(input.sessionId, "retrieval", {
       usedFallback,
       fallbackText: usedFallback ? guarded.cleaned : undefined,
       topSource: topTier,
@@ -921,7 +963,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
     });
   }
 
-  void logSessionEvent(makeEvent(evBase, "llm_reply", {
+  void logEvent(makeEvent(evBase, "llm_reply", {
     model: llmReply.model,
     usedLive: llmReply.usedLive,
     replyLength: guarded.cleaned.length,
@@ -932,7 +974,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
   // text itself, so without this the Sessions history page could only ever
   // reconstruct half a transcript (the caller's side) after the fact; the
   // agent's replies previously existed only on the ephemeral SSE channel.
-  void logSessionEvent(makeEvent(evBase, "utterance", {
+  void logEvent(makeEvent(evBase, "utterance", {
     utteranceId: agentTurn.id,
     role: agentTurn.role,
     text: agentTurn.text,
@@ -1020,7 +1062,10 @@ export async function recordInterruptedReply(opts: {
   sessionId: string;
   userId: string;
   clientId: string;
+  /** What the caller actually heard before cutting in (lib/realtime/playback-ledger.ts). */
   partialText: string;
+  /** What was prepared but never heard — logged for the call replay, not put in the conversation memory. */
+  unheardText?: string;
 }): Promise<void> {
   const trimmed = opts.partialText.trim();
   if (!trimmed) return;
@@ -1039,6 +1084,7 @@ export async function recordInterruptedReply(opts: {
     role: agentTurn.role,
     text: agentTurn.text,
     interrupted: true,
+    ...(opts.unheardText ? { unheard: opts.unheardText.slice(0, 500) } : {}),
   }));
   void emitSessionEvent(opts.sessionId, "transcript", {
     role: "agent",

@@ -90,6 +90,8 @@ export interface DeepgramLiveOptions {
    * caller might layer on top. Useful as a barge-in trigger that's immune to
    * the false-trigger/miss-trigger tradeoffs of a fixed RMS cutoff. */
   onSpeechStarted?: () => void;
+  /** See LiveSttOptions.onEndOfTurnCandidate (lib/speech/types.ts). */
+  onEndOfTurnCandidate?: (text: string) => void;
   /** Resolved call language (lib/speech/resolve.ts) — e.g. "en-IN", "hi-IN",
    * "hi-en", "auto". BUG-E19 used to gate Hindi/English code-switching
    * (nova-3 + language=multi) behind a single global config flag
@@ -159,6 +161,7 @@ export class DeepgramLiveWrapper {
   /** Short, text-aware hold started by `speech_final` — see endpointHoldMs(). */
   private endpointTimer: ReturnType<typeof setTimeout> | null = null;
   private onSpeechStarted: (() => void) | null = null;
+  private onEndOfTurnCandidate: ((text: string) => void) | null = null;
   private readonly codeSwitching: boolean;
 
   constructor(onTranscript?: TranscriptCallback, opts?: DeepgramLiveOptions) {
@@ -168,6 +171,7 @@ export class DeepgramLiveWrapper {
     this.sampleRate = opts?.sampleRate ?? 16000;
     this.maxReconnects = opts?.maxReconnects ?? 3;
     this.onSpeechStarted = opts?.onSpeechStarted ?? null;
+    this.onEndOfTurnCandidate = opts?.onEndOfTurnCandidate ?? null;
     // Per-call override — see DeepgramLiveOptions.language's doc. Falls
     // back to the global CONFIG default (still off) when no language was
     // passed in at all, same as buildListenParams' own default behavior.
@@ -354,7 +358,9 @@ export class DeepgramLiveWrapper {
         // waiting out UtteranceEnd (CONFIG.stt.utteranceEndMs of silence),
         // finish the turn after a hold sized to how complete it sounds.
         if (data.speech_final) {
-          this.endpointTimer = setTimeout(() => this.finalizeUtterance(), endpointHoldMs(this.finalSegments.join(" ")));
+          const soFar = this.finalSegments.join(" ");
+          this.endpointTimer = setTimeout(() => this.finalizeUtterance(), endpointHoldMs(soFar));
+          this.onEndOfTurnCandidate?.(soFar);
         }
         // Safety net in case UtteranceEnd never arrives for this utterance.
         this.clearUtteranceFallback();

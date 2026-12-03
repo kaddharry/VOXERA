@@ -47,9 +47,11 @@ vi.mock("../../lib/deepgram/tts", () => ({
 }));
 
 let capturedOnTranscript: ((text: string, isFinal: boolean) => void) | null = null;
+let capturedOnCandidate: ((text: string) => void) | null = null;
 vi.mock("../../lib/deepgram/live", () => ({
   DeepgramLiveWrapper: vi.fn().mockImplementation(function (this: any, onTranscript: any, opts: any) {
     capturedOnTranscript = onTranscript;
+    capturedOnCandidate = opts?.onEndOfTurnCandidate ?? null;
     this.connect = vi.fn().mockResolvedValue(undefined);
     this.sendAudio = vi.fn();
     this.close = vi.fn();
@@ -65,6 +67,7 @@ interface FakeSpeakStream {
   close: ReturnType<typeof vi.fn>;
   setAudioHandler: ReturnType<typeof vi.fn>;
   emitAudio: (buf: Buffer) => void;
+  finishSegment: () => void;
 }
 const speakStreamInstances: FakeSpeakStream[] = [];
 vi.mock("../../lib/deepgram/tts-stream", () => ({
@@ -79,6 +82,11 @@ vi.mock("../../lib/deepgram/tts-stream", () => ({
       handler = cb;
     });
     this.emitAudio = (buf: Buffer) => handler(buf);
+    let segmentDone: (() => void) | undefined;
+    this.setSegmentDoneHandler = vi.fn((cb: (() => void) | undefined) => {
+      segmentDone = cb;
+    });
+    this.finishSegment = () => segmentDone?.();
     speakStreamInstances.push(this);
   }),
 }));
@@ -331,17 +339,12 @@ describe("TelephonyStreamHandler — barge-in cancels the in-flight turn", () =>
     await new Promise((r) => setTimeout(r, 5));
   });
 
-  it("persists whatever the agent had genuinely said before a barge-in, so the next turn's memory isn't silently missing it", async () => {
-    // Mirrors the real pipeline: a barge-in mid-reply makes the aborted
-    // handleTurn() call REJECT (not resolve late) — orchestrator's own
-    // generateReply()/KeyRotator machinery propagates the abort as a
-    // thrown error once part of the reply has already streamed. Two
-    // clauses fire via onReplyChunk before the reject, so both should be
-    // treated as genuinely spoken and handed to recordInterruptedReply.
+  it("on a barge-in, remembers exactly what the caller HEARD (played audio), not everything that was generated", async () => {
     let rejectHandleTurn!: (err: unknown) => void;
     handleTurnMock.mockImplementation((_input: any, opts: any) => {
       opts.onReplyChunk("Alex, before I get to that —");
       opts.onReplyChunk("you mentioned your leg is swollen.");
+      opts.onReplyChunk("Is it worse than yesterday?");
       return new Promise((_resolve, reject) => {
         rejectHandleTurn = reject;
       });
@@ -352,22 +355,45 @@ describe("TelephonyStreamHandler — barge-in cancels the in-flight turn", () =>
 
     capturedOnTranscript!("tell me about my exercise", true);
     await new Promise((r) => setTimeout(r, 10));
-
-    // Barge-in happens FIRST (bumps generation) — only afterward does the
-    // aborted request's rejection actually arrive, matching real timing:
-    // the interruption is detected immediately, but generateReply()'s
-    // underlying fetch takes a moment longer to actually throw.
-    void onMessage;
+    const speak = speakStreamInstances[speakStreamInstances.length - 1];
+    // 8 kHz PCM16 = 16 bytes per ms. Clause 1: 100 ms. Clause 2: 200 ms, sent in two halves. Clause 3: never voiced.
+    speak.emitAudio(Buffer.alloc(1600));
+    speak.finishSegment();
+    speak.emitAudio(Buffer.alloc(1600));
+    speak.emitAudio(Buffer.alloc(1600));
+    speak.finishSegment();
+    const markNames = mockWs.send.mock.calls.map((c: any[]) => JSON.parse(c[0])).filter((m: any) => m.event === "mark").map((m: any) => m.mark.name);
+    expect(markNames.length).toBe(3);
+    // Twilio says playback got through clause 1 and half of clause 2 (the mark after the 2nd chunk)…
+    onMessage(Buffer.from(JSON.stringify({ event: "mark", mark: { name: markNames[0] } })));
+    onMessage(Buffer.from(JSON.stringify({ event: "mark", mark: { name: markNames[1] } })));
+    // …and the caller cuts in.
     capturedOnTranscript!("stop, that is not what I asked", false);
-
+    // Twilio echoes the last mark after "clear": that audio was NOT heard and must not count.
+    onMessage(Buffer.from(JSON.stringify({ event: "mark", mark: { name: markNames[2] } })));
     rejectHandleTurn(Object.assign(new Error("aborted"), { name: "AbortError" }));
     await new Promise((r) => setTimeout(r, 15));
 
     expect(recordInterruptedReplyMock).toHaveBeenCalledTimes(1);
     const call = recordInterruptedReplyMock.mock.calls[0][0];
-    expect(call.partialText).toBe("Alex, before I get to that — you mentioned your leg is swollen.");
-    expect(call.sessionId).toBeTruthy();
+    expect(call.partialText).toBe("Alex, before I get to that — you mentioned your");
+    expect(call.unheardText).toBe("leg is swollen. Is it worse than yesterday?");
     expect(call.clientId).toBe("test-client");
+  });
+
+  it("records nothing when the caller cut in before any of the reply had played", async () => {
+    handleTurnMock.mockImplementation((_input: any, opts: any) => {
+      opts.onReplyChunk("Let me look that up for you.");
+      return new Promise(() => {});
+    });
+    const mockWs = makeMockWs();
+    await startCall(mockWs);
+    capturedOnTranscript!("what are my results", true);
+    await new Promise((r) => setTimeout(r, 10));
+    speakStreamInstances[speakStreamInstances.length - 1].emitAudio(Buffer.alloc(1600));
+    capturedOnTranscript!("actually never mind", false);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(recordInterruptedReplyMock).not.toHaveBeenCalled();
   });
 
   it("does NOT persist an interrupted reply when nothing was actually spoken before the failure (a same-turn technical failure, not a real barge-in)", async () => {
@@ -664,6 +690,96 @@ describe("TelephonyStreamHandler — selective interruption (fillers, Hindi, bac
     // Words arrive from the STT but the caller's mic carried no speech (a TV in the room).
     capturedOnTranscript!("and then the senator said", true);
     await new Promise((r) => setTimeout(r, 10));
+    expect(handleTurnMock).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("TelephonyStreamHandler — preemptive turns (reply prepared during the end-of-turn wait)", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+    speakStreamInstances.length = 0;
+    capturedOnTranscript = null;
+    capturedOnCandidate = null;
+  });
+
+  const sentTexts = () => speakStreamInstances.flatMap((s) => s.sendText.mock.calls.map((c: any[]) => c[0]));
+
+  it("starts the reply when the caller pauses, holds it silently, and speaks it the moment the turn is confirmed", async () => {
+    const calls: Array<{ transcript: string; gate?: Promise<boolean>; signal: AbortSignal }> = [];
+    handleTurnMock.mockImplementation((input: any, opts: any) => {
+      calls.push({ transcript: input.transcript, gate: opts.commitGate, signal: opts.abortSignal });
+      opts.onReplyChunk("Sure, nine pm tomorrow works.");
+      return new Promise(() => {});
+    });
+    const mockWs = makeMockWs();
+    await startCall(mockWs);
+
+    capturedOnCandidate!("book me for tomorrow at nine pm");
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls).toHaveLength(1);
+    expect(calls[0].gate).toBeInstanceOf(Promise);
+    expect(sentTexts()).toEqual([]); // prepared, but nothing spoken yet
+
+    capturedOnTranscript!("Book me for tomorrow at nine PM.", true);
+    await new Promise((r) => setTimeout(r, 10));
+    expect(calls).toHaveLength(1); // reused, not started again
+    await expect(calls[0].gate).resolves.toBe(true);
+    expect(sentTexts()).toEqual(["Sure, nine pm tomorrow works."]);
+  });
+
+  it("discards the prepared reply (unsaid, unsaved) when the caller carried on, and answers the real sentence", async () => {
+    const calls: Array<{ transcript: string; gate?: Promise<boolean>; signal: AbortSignal }> = [];
+    handleTurnMock.mockImplementation((input: any, opts: any) => {
+      calls.push({ transcript: input.transcript, gate: opts.commitGate, signal: opts.abortSignal });
+      opts.onReplyChunk(`reply to: ${input.transcript}`);
+      return new Promise(() => {});
+    });
+    const mockWs = makeMockWs();
+    await startCall(mockWs);
+
+    capturedOnCandidate!("I need an appointment for");
+    await new Promise((r) => setTimeout(r, 10));
+    capturedOnTranscript!("I need an appointment for my knee", true);
+    await new Promise((r) => setTimeout(r, 10));
+
+    expect(calls.map((c) => c.transcript)).toEqual(["I need an appointment for", "I need an appointment for my knee"]);
+    await expect(calls[0].gate).resolves.toBe(false);
+    expect(calls[0].signal.aborted).toBe(true);
+    expect(calls[1].gate).toBeUndefined();
+    expect(sentTexts()).toEqual(["reply to: I need an appointment for my knee"]);
+  });
+
+  it("a newer pause with different words replaces the older prepared reply", async () => {
+    const calls: Array<{ transcript: string; gate?: Promise<boolean> }> = [];
+    handleTurnMock.mockImplementation((input: any, opts: any) => {
+      calls.push({ transcript: input.transcript, gate: opts.commitGate });
+      return new Promise(() => {});
+    });
+    const mockWs = makeMockWs();
+    await startCall(mockWs);
+    capturedOnCandidate!("my knee");
+    await new Promise((r) => setTimeout(r, 5));
+    capturedOnCandidate!("my knee"); // same words again: nothing new starts
+    capturedOnCandidate!("my knee is swollen");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(calls.map((c) => c.transcript)).toEqual(["my knee", "my knee is swollen"]);
+    await expect(calls[0].gate).resolves.toBe(false);
+  });
+
+  it("never prepares a reply while the agent is busy or for a filler like 'um'", async () => {
+    handleTurnMock.mockImplementation((_input: any, opts: any) => {
+      opts.onReplyChunk("Talking now.");
+      return new Promise(() => {});
+    });
+    const mockWs = makeMockWs();
+    await startCall(mockWs);
+    capturedOnCandidate!("umm");
+    await new Promise((r) => setTimeout(r, 5));
+    expect(handleTurnMock).not.toHaveBeenCalled();
+    capturedOnTranscript!("hello there", true);
+    await new Promise((r) => setTimeout(r, 5));
+    capturedOnCandidate!("what time is it");
+    await new Promise((r) => setTimeout(r, 5));
     expect(handleTurnMock).toHaveBeenCalledTimes(1);
   });
 });

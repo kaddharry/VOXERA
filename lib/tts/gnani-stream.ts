@@ -85,6 +85,12 @@ export class GnaniSpeakStream {
   private static readonly COMPLETE_FALLBACK_MS = 8000;
   private completeFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 
+  private onSegmentDone?: () => void;
+  /** Fires when the audio for one sendText() is complete — the clause boundary in the audio stream. */
+  public setSegmentDoneHandler(cb: (() => void) | undefined): void {
+    this.onSegmentDone = cb;
+  }
+
   public setAudioHandler(cb: SpeakChunkCallback): void {
     this.onAudioChunk = cb;
   }
@@ -177,6 +183,7 @@ export class GnaniSpeakStream {
 
   /** The in-flight request finished (or was given up on): move to the next clause. */
   private finishCurrent(): void {
+    if (this.current) this.onSegmentDone?.();
     this.current = null;
     this.busy = false;
     this.sendQueuedIfAny();

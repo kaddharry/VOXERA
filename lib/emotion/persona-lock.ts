@@ -109,7 +109,16 @@ export interface PersonaLockResult {
  * flags) — this only affects which PERSONA_MAP entry formatPersonaBlock()
  * uses for tone/language-rule coaching.
  */
-export async function resolvePersonaLock(sessionId: string, emotion: EmotionContext): Promise<PersonaLockResult> {
+export async function resolvePersonaLock(
+  sessionId: string,
+  emotion: EmotionContext,
+  /** Speculative turns pass a deferrer so the new state is only saved once the turn is confirmed. */
+  opts?: { defer?: (fn: () => unknown) => void },
+): Promise<PersonaLockResult> {
+  const save = async (id: string, state: PersonaLockState): Promise<void> => {
+    if (opts?.defer) opts.defer(() => saveState(id, state));
+    else await saveState(id, state);
+  };
   const { current, flags } = emotion;
   const currentSign = signOf(current.vad.v);
 
@@ -121,7 +130,7 @@ export async function resolvePersonaLock(sessionId: string, emotion: EmotionCont
   if (flags.increasing_distress || current.label === "distress") {
     const existingBeforeOverride = await loadState(sessionId);
     const state: PersonaLockState = { lockedLabel: "distress", lockedSign: currentSign, pendingSign: null, pendingStreak: 0 };
-    await saveState(sessionId, state);
+    await save(sessionId, state);
     // BUG-E11 fix: this used to hardcode justShifted: true on every turn
     // distress holds, not just the turn that actually entered it — the
     // field is documented as "this turn just committed a lock CHANGE",
@@ -136,7 +145,7 @@ export async function resolvePersonaLock(sessionId: string, emotion: EmotionCont
   // as the initial baseline outright, nothing to hold steady against yet.
   if (!existing) {
     const state: PersonaLockState = { lockedLabel: current.label, lockedSign: currentSign, pendingSign: null, pendingStreak: 0 };
-    await saveState(sessionId, state);
+    await save(sessionId, state);
     return { label: current.label, justShifted: true, pendingStreak: 0, pendingSign: null };
   }
 
@@ -147,7 +156,7 @@ export async function resolvePersonaLock(sessionId: string, emotion: EmotionCont
     // pending opposite-direction streak resets, since the caller didn't
     // durably move away from the locked direction after all.
     const state: PersonaLockState = { ...existing, pendingSign: null, pendingStreak: 0 };
-    await saveState(sessionId, state);
+    await save(sessionId, state);
     return { label: existing.lockedLabel, justShifted: false, pendingStreak: 0, pendingSign: null };
   }
 
@@ -161,11 +170,11 @@ export async function resolvePersonaLock(sessionId: string, emotion: EmotionCont
     // actual label (not just the sign) so the persona is concrete, e.g.
     // "joy" rather than merely "positive".
     const state: PersonaLockState = { lockedLabel: current.label, lockedSign: currentSign, pendingSign: null, pendingStreak: 0 };
-    await saveState(sessionId, state);
+    await save(sessionId, state);
     return { label: current.label, justShifted: true, pendingStreak: 0, pendingSign: null };
   }
 
   const state: PersonaLockState = { ...existing, pendingSign: currentSign, pendingStreak };
-  await saveState(sessionId, state);
+  await save(sessionId, state);
   return { label: existing.lockedLabel, justShifted: false, pendingStreak, pendingSign: currentSign };
 }

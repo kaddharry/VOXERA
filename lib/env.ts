@@ -49,6 +49,7 @@ export const ENV_SPEC: EnvVar[] = [
   { name: "CRON_SECRET", level: "required", secret: true, source: "Generate: openssl rand -hex 32", purpose: "Authenticates Vercel Cron calls to /api/cron/dispatch (refused in Production without it)." },
   // ── Speech ──
   { name: "DEEPGRAM_API_KEY", level: "required", secret: true, source: "Deepgram Console → API Keys", purpose: "Live speech-to-text and text-to-speech on every call." },
+  { name: "VOXERA_PREEMPTIVE", level: "optional", secret: false, source: "Leave unset (= on)", purpose: "'0' turns off preemptive turns (the reply is prepared during the end-of-turn wait and spoken only once the turn is confirmed), on calls and in the Test Agent drawer." },
   { name: "GNANI_API_KEY", level: "feature", secret: true, source: "Gnani / Vachana dashboard", purpose: "Indian-language speech, for agents whose speech provider is Gnani." },
   { name: "GNANI_LLM_API_KEY", level: "feature", secret: true, source: "Gnani API dashboard (key with the LLM scope — early access)", purpose: "Optional Gnani Evon LLM, used as a fallback for Indian-language replies." },
   { name: "ELEVENLABS_API_KEY", level: "feature", secret: true, source: "ElevenLabs → Profile → API key", purpose: "Custom voice cloning." },

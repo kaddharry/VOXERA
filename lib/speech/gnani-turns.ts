@@ -43,6 +43,8 @@ export class GnaniTurnAssembler {
     private readonly resumeFallbackMs = CONFIG.stt.gnaniResumeFallbackMs,
     /** Never hold a turn longer than this after the caller resumed, even if they keep talking. */
     private readonly maxResumeWaitMs = 10_000,
+    /** Fires when a hold starts: the turn may be complete (see LiveSttOptions.onEndOfTurnCandidate). */
+    private readonly onCandidate?: (text: string) => void,
   ) {}
 
   get hasPending(): boolean {
@@ -80,6 +82,7 @@ export class GnaniTurnAssembler {
     }
     // Lets the call handler see the words now (barge-in decisions while the agent talks) without starting a turn.
     this.emit(joined, false);
+    this.onCandidate?.(joined);
     this.holdTimer = setTimeout(() => {
       this.holdTimer = null;
       // Speech just started as the hold ran out: don't cut the caller off mid-word.

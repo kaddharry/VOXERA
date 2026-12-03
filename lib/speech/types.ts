@@ -11,6 +11,10 @@ export interface LiveSttOptions {
   /** Fires on the provider's own VAD "caller started talking" signal — used
    * as an early barge-in trigger, independent of any transcript text. */
   onSpeechStarted?: () => void;
+  /** The caller has paused and what they said so far may be the whole turn: the STT is now only waiting out its
+   * end-of-turn silence. Fires with the full turn text so far. A call handler can start preparing the reply on
+   * it (lib/realtime/speculative-turn.ts) and use it only if the final turn text is the same. */
+  onEndOfTurnCandidate?: (text: string) => void;
 }
 
 /** Common shape both DeepgramLiveWrapper and GnaniLiveSttWrapper satisfy.
@@ -60,6 +64,9 @@ export interface SpeakStreamHandle {
   flush(): void;
   clear(): void;
   close(): void;
+  /** Optional: fires when the audio for one clause (one sendText+flush) is complete. Lets the call handler know
+   * which audio belongs to which clause, so a barge-in can tell exactly what the caller heard. */
+  setSegmentDoneHandler?(cb: (() => void) | undefined): void;
 }
 
 export interface SpeakStreamOptions {

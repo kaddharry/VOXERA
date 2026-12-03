@@ -95,7 +95,7 @@ async function streamChatCompletion(
   openai: OpenAI,
   params: Record<string, unknown>,
   opts: { onContentDelta?: (delta: string) => void; signal?: AbortSignal; idleMs?: number }
-): Promise<{ content: string; tool_calls?: any[]; truncated?: boolean }> {
+): Promise<{ content: string; tool_calls?: any[]; truncated?: boolean; usage?: { prompt: number; cached: number } }> {
   // Stall watchdog (replaces a whole-turn timeout): abort only when the
   // provider stops sending data for STREAM_IDLE_MS, never because a long but
   // healthy reply is still streaming. The old behaviour raced the ENTIRE
@@ -122,6 +122,7 @@ async function streamChatCompletion(
   armIdle();
 
   let content = "";
+  let usage: { prompt: number; cached: number } | undefined;
   // finish_reason "length" = the model hit max_tokens and stopped mid-sentence.
   let truncated = false;
   const toolCallsByIndex: Record<number, { id?: string; type?: string; function: { name?: string; arguments: string } }> = {};
@@ -134,6 +135,11 @@ async function streamChatCompletion(
 
   for await (const chunk of stream) {
     armIdle();
+    // Final usage chunk (stream_options.include_usage): how much of the prompt the provider served from its cache.
+    if (chunk.usage) {
+      const u = chunk.usage;
+      usage = { prompt: u.prompt_tokens ?? 0, cached: u.prompt_tokens_details?.cached_tokens ?? u.prompt_cache_hit_tokens ?? 0 };
+    }
     if (chunk.choices?.[0]?.finish_reason === "length") truncated = true;
     const delta = chunk.choices?.[0]?.delta;
     if (!delta) continue;
@@ -170,6 +176,7 @@ async function streamChatCompletion(
   return {
     content,
     truncated,
+    usage,
     tool_calls: toolCallsArr.length > 0
       ? toolCallsArr.map((tc, i) => ({ id: tc.id ?? `call_${i}`, type: "function", function: { name: tc.function.name ?? "", arguments: tc.function.arguments } }))
       : undefined,
@@ -288,6 +295,9 @@ export async function generateReply(args: {
    * together with onClause — the non-streaming path has no long-running
    * request worth aborting mid-flight. */
   abortSignal?: AbortSignal;
+  /** Awaited before any tool runs; throws to stop the turn. A speculative turn (lib/realtime/speculative-turn.ts)
+   * uses it so a booking or other action never happens for a sentence the caller hadn't actually finished. */
+  beforeTool?: () => Promise<void>;
 }): Promise<LLMReply> {
   const streaming = !!args.onClause;
   // earlyFirstClause: start speaking at the first natural pause instead of
@@ -492,6 +502,8 @@ export async function generateReply(args: {
             max_tokens: args.maxOutputTokens ?? (strongModel || effectiveReasoningEffort && effectiveReasoningEffort !== "none" ? CONFIG.llm.maxOutputTokensReasoning : CONFIG.llm.maxOutputTokens),
             ...(useTools && toolsForThisCall.length > 0 ? { tools: toolsForThisCall as any, tool_choice: "auto" as const } : {}),
             ...reasoningOpt,
+            // Ask for token usage on the stream so prompt-cache hits are visible (OpenAI-compatible gateways that support it).
+            ...(streaming && /^(groq|zenmux)/.test(provider.name) ? { stream_options: { include_usage: true } } : {}),
           };
 
           let message: any;
@@ -512,6 +524,10 @@ export async function generateReply(args: {
               throw new Error(`Provider "${provider.name}" returned no content or tool_calls (streamed)`);
             }
             if (streamed.truncated) hitTokenLimit = true;
+            if (streamed.usage) {
+              const pct = streamed.usage.prompt ? Math.round((100 * streamed.usage.cached) / streamed.usage.prompt) : 0;
+              console.log(`[LLM] prompt ${streamed.usage.prompt} tokens, ${streamed.usage.cached} from cache (${pct}%) via ${provider.name}/${modelForCall}`);
+            }
             message = { role: "assistant", content: streamed.content || null, tool_calls: streamed.tool_calls };
           } else {
             const resp = await openai.chat.completions.create(baseParams as any);
@@ -539,6 +555,7 @@ export async function generateReply(args: {
               const callerText = (args.user.match(/USER:\s*([\s\S]*)$/)?.[1] ?? args.user).slice(-400);
               emitClauseOnce(toolFillerPhrase(firstTool, callerText), true);
             }
+            if (args.beforeTool) await args.beforeTool();
             for (const toolCall of message.tool_calls) {
               if (toolCall.type !== "function") continue;
 

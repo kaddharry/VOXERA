@@ -1,9 +1,12 @@
 import type { WebSocket } from "ws";
 import { nanoid } from "nanoid";
-import { announceGreeting, handleTurn } from "../agent/orchestrator";
+import { announceGreeting, handleTurn, recordInterruptedReply } from "../agent/orchestrator";
 import { onActionSettled, pendingAnnouncements, markAnnounced, clearActions } from "../agent/background-actions";
 import { finishCallBookings } from "../agent/deferred-bookings";
 import { TurnContinuation } from "../realtime/turn-continuation";
+import { TurnSlot, sameTurnText } from "../realtime/speculative-turn";
+import { PlaybackLedger } from "../realtime/playback-ledger";
+import { isHesitationOnly, isNoiseFragment } from "../telephony/stream-handler";
 import { synthesize, resolveVoiceModel, getClientVoiceSettings } from "../deepgram/tts";
 import { applyEmotionProsody, getEmotionTTSParams, type TTSProsodyParams } from "../emotion/tts-params";
 import { getAgentWithTenant } from "../db/agents";
@@ -99,6 +102,13 @@ export class TestAgentStreamHandler {
   private turnStartedAt = 0;
   /** Half a sentence whose reply the caller cut off by carrying on talking — see lib/realtime/turn-continuation.ts. */
   private continuation = new TurnContinuation();
+  /** A reply being prepared while the STT waits out the end-of-turn silence (lib/realtime/speculative-turn.ts). */
+  private specSlot: TurnSlot | null = null;
+  /** What of the current reply was queued, voiced and actually played in the browser (barge-in records only that). */
+  private ledger = new PlaybackLedger((BROWSER_TTS_SAMPLE_RATE * 2) / 1000);
+  /** turnId whose playback the ledger tracks; the browser's playback reports name it. */
+  private ledgerTurnId: string | null = null;
+  private closed = false;
   // Tracks whether TTS audio is currently being sent — used by the
   // server-side RMS barge-in fallback below. Previously this path had no
   // server-side barge-in detection at all, relying entirely on the browser's
@@ -165,7 +175,7 @@ export class TestAgentStreamHandler {
     // voiceSetupPromise tears this down and reopens with the resolved
     // provider only when it actually differs — same pattern as
     // lib/telephony/stream-handler.ts's constructor/setupVoiceForCall().
-    this.stt = createLiveStt("deepgram", { sampleRate: 16000, language: "en-IN", onTranscript: this.onSttTranscript });
+    this.stt = createLiveStt("deepgram", { sampleRate: 16000, language: "en-IN", onTranscript: this.onSttTranscript, onEndOfTurnCandidate: this.onEndOfTurnCandidate.bind(this) });
     // Kicked off immediately (not awaited yet) so it's already in flight by
     // the time voiceSetupPromise might need to swap providers — ws's
     // WebSocket throws/emits an error ("WebSocket was closed before the
@@ -205,6 +215,11 @@ export class TestAgentStreamHandler {
     });
   }
 
+  /** A browser test call is a fresh synthetic caller when testing a custom agent (see runTurn). */
+  private get userId(): string {
+    return this.agentId ? this.sessionId : DEMO.userId;
+  }
+
   // Now that every handler above is attached and the default STT provider
   // is already connecting, it's safe to await the slower setup steps.
   private async init(): Promise<void> {
@@ -239,6 +254,9 @@ export class TestAgentStreamHandler {
   // sending {type:"barge_in"}, or by the server-side RMS fallback below.
   // Mirrors lib/telephony/stream-handler.ts's triggerBargeIn().
   private triggerBargeIn(reason: string): void {
+    this.discardSpeculation();
+    // Exactly what the caller heard before cutting in (the browser's playback reports), not what was generated.
+    this.recordHeardReply();
     this.generation++;
     // Cut off right after it began: the caller was probably still mid-sentence.
     if (this.isBusy) this.continuation.onBargeIn(this.currentTurnText, this.turnStartedAt);
@@ -288,7 +306,11 @@ export class TestAgentStreamHandler {
     }
 
     const myGeneration = this.generation;
+    // Not part of the conversation's replies: a barge-in on it records nothing.
+    this.ledger.reset();
+    this.ledgerTurnId = turnId;
     const { stream: speakStream, ready: speakStreamReady } = this.ensureSpeakStream();
+    speakStream.setSegmentDoneHandler?.(() => {});
     speakStream.setAudioHandler((audioChunk) => {
       if (myGeneration !== this.generation) return; // barge-in happened mid-greeting
       this.isSpeaking = true;
@@ -361,7 +383,7 @@ export class TestAgentStreamHandler {
           // sttConnectPromise's doc comment above for the crash this avoids.
           await this.sttConnectPromise.catch(() => {});
           this.stt.close();
-          this.stt = createLiveStt("gnani", { sampleRate: 16000, language: this.language, onTranscript: this.onSttTranscript });
+          this.stt = createLiveStt("gnani", { sampleRate: 16000, language: this.language, onTranscript: this.onSttTranscript, onEndOfTurnCandidate: this.onEndOfTurnCandidate.bind(this) });
           this.sttConnectPromise = this.stt.connect();
           await this.sttConnectPromise;
         }
@@ -379,13 +401,18 @@ export class TestAgentStreamHandler {
 
   private async onFinalTranscript(text: string): Promise<void> {
     if (!text.trim()) return;
-    const transcriptAt = Date.now();
+    if (isHesitationOnly(text)) {
+      this.discardSpeculation();
+      return;
+    }
+    let wasMerged = false;
     if (!this.isBusy) {
       // Paused, heard the agent begin, carried on: answer both halves as one sentence.
       const cont = this.continuation.take(text);
       if (cont.merged) {
         console.log(`[TestAgentStream] Caller continued after a pause — answering "${cont.text}" as one sentence.`);
         text = cont.text;
+        wasMerged = true;
       }
     }
     if (this.isBusy) {
@@ -401,45 +428,91 @@ export class TestAgentStreamHandler {
       this.generation++;
       this.currentAbortController?.abort();
       this.currentSpeakStream?.clear();
+      wasMerged = true;
     }
-    const requested = detectLanguageRequest(text);
-    if (requested && requested !== this.languageLock) {
-      this.languageLock = requested;
-      console.log(`[TestAgentStream] Caller asked for ${requested} — pinning language for this call.`);
+    // Preemptive turn: the reply for exactly these words was already being prepared during the end-of-turn wait
+    // (onEndOfTurnCandidate) — release it now instead of starting over. Same as lib/telephony/stream-handler.ts.
+    const spec = this.specSlot;
+    this.specSlot = null;
+    if (spec && !spec.discarded && sameTurnText(spec.text, text)) {
+      console.log(`[TestAgentStream] Preemptive turn used (${spec.heldCount} clause(s) ready, ${Date.now() - spec.startedAt} ms head start).`);
+      this.isBusy = true;
+      this.currentTurnText = text;
+      this.turnStartedAt = Date.now();
+      this.currentAbortController = spec.abort;
+      spec.activate(this.generation);
+      return;
     }
+    spec?.discard();
     this.isBusy = true;
     this.currentTurnText = text;
-    this.turnStartedAt = transcriptAt;
-    const myGeneration = this.generation;
-    this.ws.send(JSON.stringify({ type: "turn_start", serverTs: transcriptAt }));
+    this.turnStartedAt = Date.now();
+    const slot = TurnSlot.live(text, this.generation);
+    this.currentAbortController = slot.abort;
+    await this.runTurn(slot, wasMerged);
+  }
+
+  /**
+   * The STT heard the caller pause and is waiting out its end-of-turn silence. Start preparing the reply now, in a
+   * speculative slot: it is spoken only if the final transcript has the same words, and discarded (unsaid, unsaved)
+   * otherwise. See lib/realtime/speculative-turn.ts. Identical rule to the phone call handler.
+   */
+  private onEndOfTurnCandidate(raw: string): void {
+    if (!CONFIG.llm.preemptiveTurns || this.closed || this.useBufferedTts) return;
+    if (this.isBusy || this.isSpeaking) return;
+    if (!raw.trim() || isHesitationOnly(raw) || isNoiseFragment(raw)) return;
+    const text = this.continuation.pending ? `${this.continuation.pending} ${raw.trim()}` : raw.trim();
+    if (this.specSlot && !this.specSlot.discarded && sameTurnText(this.specSlot.text, text)) return;
+    this.specSlot?.discard();
+    const slot = TurnSlot.speculative(text);
+    this.specSlot = slot;
+    void this.runTurn(slot, !!this.continuation.pending);
+  }
+
+  private discardSpeculation(): void {
+    this.specSlot?.discard();
+    this.specSlot = null;
+  }
+
+  /** One caller turn, live from the start or speculative until confirmed (TurnSlot). */
+  private async runTurn(slot: TurnSlot, wasMerged: boolean): Promise<void> {
+    const text = slot.text;
+    // Shared id lets the client correlate reply_text, reply_audio_chunk and its playback reports to this turn.
+    const replyTurnId = nanoid(8);
     // Per-turn latency marks (server clock, ms): see the `latency` object sent with reply_text.
-    const marks: { firstClauseAt?: number; ttsSendAt?: number; firstAudioAt?: number } = {};
-    // when the caller actually stopped making sound (server clock) — the start of the clock for "time to first word"
-    const stoppedAt = this.lastCallerSoundAt && this.lastCallerSoundAt <= transcriptAt ? this.lastCallerSoundAt : transcriptAt;
+    const marks: { transcriptAt: number; stoppedAt: number; firstClauseAt?: number; ttsSendAt?: number; firstAudioAt?: number } = { transcriptAt: Date.now(), stoppedAt: Date.now() };
     const turnLatency = () => ({
-      listenMs: transcriptAt - stoppedAt,
-      thinkMs: marks.firstClauseAt ? marks.firstClauseAt - transcriptAt : undefined,
+      listenMs: marks.transcriptAt - marks.stoppedAt,
+      thinkMs: marks.firstClauseAt ? marks.firstClauseAt - marks.transcriptAt : undefined,
       voiceMs: marks.firstAudioAt && marks.ttsSendAt ? marks.firstAudioAt - marks.ttsSendAt : undefined,
-      firstWordMs: marks.firstAudioAt ? marks.firstAudioAt - stoppedAt : undefined,
-      replyMs: Date.now() - transcriptAt,
+      firstWordMs: marks.firstAudioAt ? marks.firstAudioAt - marks.stoppedAt : undefined,
+      replyMs: Date.now() - marks.transcriptAt,
+      preemptive: slot.speculative || undefined,
     });
 
     const turnPcm = Buffer.concat(this.turnAudioChunks);
-    this.turnAudioChunks = [];
     // Real STT time isn't cleanly measurable per-turn (Deepgram streams
     // interim results continuously while the user is still talking) — the
     // one honest number we have is how long the audio itself ran, which
     // approximates it well enough for the pipeline visual's "Listen" stage.
     const sttMs = Math.round((turnPcm.length / 2 / 16000) * 1000);
-
-    const abortController = new AbortController();
-    this.currentAbortController = abortController;
+    slot.whenLive(() => {
+      const now = Date.now();
+      marks.transcriptAt = now;
+      // when the caller actually stopped making sound (server clock) — the start of the clock for "time to first word"
+      marks.stoppedAt = this.lastCallerSoundAt && this.lastCallerSoundAt <= now ? this.lastCallerSoundAt : now;
+      this.turnAudioChunks = [];
+      // A new reply: what the caller hears of it is tracked from scratch.
+      this.ledger.reset();
+      this.ledgerTurnId = replyTurnId;
+      this.ws.send(JSON.stringify({ type: "turn_start", serverTs: now }));
+    });
 
     try {
-      console.log(`[STT] User: "${text}"`);
+      console.log(`[STT] User: "${text}"${slot.speculative ? " (preemptive)" : ""}`);
 
       const wordCount = text.split(/\s+/).filter(Boolean).length;
-      const utterancePcm = turnPcm.length > 0 ? isolateLastUtterance(downsample16kTo8k(turnPcm)) : Buffer.alloc(0);
+      const utterancePcm = turnPcm.length > 0 ? isolateLastUtterance(downsample16kTo8k(turnPcm), { fromFirstSpeech: wasMerged }) : Buffer.alloc(0);
       const acousticFeatures = utterancePcm.length > 0
         ? extractAcousticFeatures(utterancePcm, wordCount)
         : undefined;
@@ -452,6 +525,12 @@ export class TestAgentStreamHandler {
 
       // One language per utterance: "yes आई एम हार्दिक" (English split across scripts) becomes "yes I am Hardik".
       const spoken = await normalizeTranscript(text, { clientId: this.clientId });
+      const requested = detectLanguageRequest(text);
+      // Remembered for the call only once this turn is really the caller's (not a discarded speculative one).
+      if (requested) slot.whenLive(() => {
+        if (requested !== this.languageLock) console.log(`[TestAgentStream] Caller asked for ${requested} — pinning language for this call.`);
+        this.languageLock = requested;
+      });
 
       const turnInput = {
         sessionId: this.sessionId,
@@ -459,7 +538,7 @@ export class TestAgentStreamHandler {
         // seeded demo user leaked unrelated cross-call memories into every
         // custom agent test (including mixed-language text), which could
         // steer the reply into the wrong language or persona.
-        userId: this.agentId ? this.sessionId : DEMO.userId,
+        userId: this.userId,
         clientId: this.clientId,
         agentId: this.agentId,
         patientId: this.patientId,
@@ -470,7 +549,7 @@ export class TestAgentStreamHandler {
         // actually spoke, even though STT (Gnani, when configured) was
         // already transcribing it correctly.
         language: this.language,
-        languageLock: this.languageLock ?? undefined,
+        languageLock: (requested ?? this.languageLock) ?? undefined,
         sttConfidence: 0.9,
         acousticFeatures,
         rawAudioPcm16k,
@@ -481,16 +560,13 @@ export class TestAgentStreamHandler {
         diagnostics: true,
       };
 
-      // Shared id lets the client correlate reply_text and reply_audio_chunk
-      // (sent separately, further below) back to the same turn.
-      const replyTurnId = nanoid(8);
-
       if (this.useBufferedTts) {
         // Tenant has a custom ElevenLabs voice — no streaming Speak WS
         // support for that path yet, use the original buffered flow.
+        // (Never speculative: onEndOfTurnCandidate skips this path.)
         const output = await handleTurn(turnInput);
-        if (myGeneration !== this.generation) {
-          console.log(`[TestAgentStream] Dropping stale reply (generation ${myGeneration} != ${this.generation}).`);
+        if (slot.generation !== this.generation) {
+          console.log(`[TestAgentStream] Dropping stale reply (generation ${slot.generation} != ${this.generation}).`);
           return;
         }
         console.log(`[LLM] Reply: "${output.reply}"`);
@@ -506,37 +582,45 @@ export class TestAgentStreamHandler {
           callerText: text,
         });
         const ttsMs = Date.now() - ttsStart;
-        if (myGeneration !== this.generation) return;
+        if (slot.generation !== this.generation) return;
         this.isSpeaking = true;
         this.ws.send(JSON.stringify({ type: "reply_audio", turnId: replyTurnId, ttsMs, audio: Buffer.from(audio).toString("base64"), mime: "audio/mpeg" }));
         return;
       }
 
+      // Kicked off now — reuses the session-lifetime connection. Bound to this turn's output only once the turn is
+      // live (a speculative turn must not take over the audio of whatever is playing now).
       const { stream: speakStream, ready: speakStreamReady } = this.ensureSpeakStream();
-      // If the speech service cannot voice a sentence at all, say so instead of leaving the screen on "thinking".
-      (speakStream as { setFailureHandler?: (cb: (t: string) => void) => void }).setFailureHandler?.(() => {
-        if (myGeneration === this.generation) this.ws.send(JSON.stringify({ type: "tts_error", turnId: undefined }));
-      });
-      speakStream.setAudioHandler((audioChunk) => {
-        if (myGeneration !== this.generation) return; // stale — dropped by barge-in
-        this.isSpeaking = true;
-        if (!marks.firstAudioAt) {
-          marks.firstAudioAt = Date.now();
-          // The audio for a sentence usually lands AFTER the model has finished the whole reply, so the numbers
-          // are sent now, when the first sound really goes out, not with reply_text.
-          const L = turnLatency();
-          console.log(`[Latency] listen ${L.listenMs}ms · think ${L.thinkMs ?? "-"}ms · voice ${L.voiceMs ?? "-"}ms · FIRST WORD ${L.firstWordMs}ms`);
-          this.ws.send(JSON.stringify({ type: "latency", turnId: replyTurnId, latency: L }));
-          void emitSessionEvent(this.sessionId, "latency", L as unknown as Record<string, unknown>);
-        }
-        this.ws.send(
-          JSON.stringify({
-            type: "reply_audio_chunk",
-            turnId: replyTurnId,
-            audio: audioChunk.toString("base64"),
-            sampleRate: BROWSER_TTS_SAMPLE_RATE,
-          })
-        );
+      slot.whenLive(() => {
+        // If the speech service cannot voice a sentence at all, say so instead of leaving the screen on "thinking".
+        (speakStream as { setFailureHandler?: (cb: (t: string) => void) => void }).setFailureHandler?.(() => {
+          if (slot.generation === this.generation) this.ws.send(JSON.stringify({ type: "tts_error", turnId: replyTurnId }));
+        });
+        speakStream.setSegmentDoneHandler?.(() => {
+          if (slot.generation === this.generation) this.ledger.clauseDone();
+        });
+        speakStream.setAudioHandler((audioChunk) => {
+          if (slot.generation !== this.generation) return; // stale — dropped by barge-in
+          this.isSpeaking = true;
+          if (!marks.firstAudioAt) {
+            marks.firstAudioAt = Date.now();
+            // The audio for a sentence usually lands AFTER the model has finished the whole reply, so the numbers
+            // are sent now, when the first sound really goes out, not with reply_text.
+            const L = turnLatency();
+            console.log(`[Latency] listen ${L.listenMs}ms · think ${L.thinkMs ?? "-"}ms · voice ${L.voiceMs ?? "-"}ms · FIRST WORD ${L.firstWordMs}ms${slot.speculative ? " (preemptive)" : ""}`);
+            this.ws.send(JSON.stringify({ type: "latency", turnId: replyTurnId, latency: L }));
+            void emitSessionEvent(this.sessionId, "latency", L as unknown as Record<string, unknown>);
+          }
+          this.ledger.audio(audioChunk.length);
+          this.ws.send(
+            JSON.stringify({
+              type: "reply_audio_chunk",
+              turnId: replyTurnId,
+              audio: audioChunk.toString("base64"),
+              sampleRate: BROWSER_TTS_SAMPLE_RATE,
+            })
+          );
+        });
       });
 
       // Resolved via onEmotionResolved below, well before the first clause
@@ -545,26 +629,31 @@ export class TestAgentStreamHandler {
       // reply at once.
       let prosodyParams: TTSProsodyParams | null = null;
 
+      // Clauses are spoken in order, each as soon as it is ready (a speculative turn holds them until confirmed).
+      slot.setDeliver((clause) => {
+        if (slot.generation !== this.generation) return; // stale — dropped by barge-in
+        const shaped = prosodyParams ? applyEmotionProsody(clause, prosodyParams) : clause;
+        if (!marks.firstClauseAt) marks.firstClauseAt = Date.now();
+        void speakStreamReady.then(() => {
+          if (slot.generation !== this.generation) return;
+          if (!marks.ttsSendAt) marks.ttsSendAt = Date.now();
+          this.ledger.clauseQueued(clause);
+          speakStream.sendText(shaped);
+          speakStream.flush();
+        });
+      });
+
       const output = await handleTurn(turnInput, {
-        abortSignal: abortController.signal,
+        abortSignal: slot.abort.signal,
+        commitGate: slot.gate,
         onEmotionResolved: (emotion, policy) => {
           prosodyParams = getEmotionTTSParams(emotion, policy, text);
         },
-        onReplyChunk: (clause) => {
-          if (myGeneration !== this.generation) return; // stale — dropped by barge-in
-          const shaped = prosodyParams ? applyEmotionProsody(clause, prosodyParams) : clause;
-          if (!marks.firstClauseAt) marks.firstClauseAt = Date.now();
-          void speakStreamReady.then(() => {
-            if (myGeneration !== this.generation) return;
-            if (!marks.ttsSendAt) marks.ttsSendAt = Date.now();
-            speakStream.sendText(shaped);
-            speakStream.flush();
-          });
-        },
+        onReplyChunk: (clause) => slot.out(clause),
       });
 
-      if (myGeneration !== this.generation) {
-        console.log(`[TestAgentStream] Dropping stale reply (generation ${myGeneration} != ${this.generation}).`);
+      if (slot.generation !== this.generation) {
+        console.log(`[TestAgentStream] Dropping stale reply (generation ${slot.generation} != ${this.generation}).`);
         return;
       }
 
@@ -573,10 +662,7 @@ export class TestAgentStreamHandler {
 
       // Sent after the clauses have already started streaming as audio —
       // the transcript/trace panel updates a beat behind the caller's first
-      // words, same tradeoff lib/telephony/stream-handler.ts makes. Not
-      // synthesizing again here (unlike the pre-streaming version) — every
-      // clause's audio (already prosody-shaped — see onReplyChunk above)
-      // was sent as it was generated.
+      // words, same tradeoff lib/telephony/stream-handler.ts makes.
       // listenMs = caller stopped talking -> final transcript (speech recognition + its end-of-speech wait)
       // thinkMs  = transcript -> first sentence from the model     voiceMs = first sentence sent to TTS -> first audio
       // firstWordMs = caller stopped talking -> first audio leaves the server: what the caller actually waits for
@@ -584,7 +670,10 @@ export class TestAgentStreamHandler {
       if (!marks.firstAudioAt) console.log(`[Latency] listen ${latency.listenMs}ms · think ${latency.thinkMs ?? "-"}ms · reply complete ${latency.replyMs}ms (audio not out yet)`);
       this.ws.send(JSON.stringify({ type: "reply_text", turnId: replyTurnId, text: output.reply, trace: output.trace, latency }));
     } catch (err) {
-      if (myGeneration !== this.generation) {
+      // A speculative turn the caller didn't confirm: nothing was said or saved.
+      if (!slot.live) return;
+      if (slot.generation !== this.generation) {
+        // What the caller heard of it was recorded at the barge-in (triggerBargeIn).
         console.log(`[TestAgentStream] Turn cancelled by barge-in for ${this.sessionId}.`);
       } else {
         console.error("[TestAgentStream] Turn error:", err);
@@ -596,9 +685,11 @@ export class TestAgentStreamHandler {
         );
       }
     } finally {
-      // A superseded turn (barge-in, or merged into a longer sentence) must
-      // not reset state the turn that replaced it is now using.
-      if (myGeneration === this.generation) {
+      // A superseded turn (barge-in, or merged into a longer sentence) or a
+      // discarded speculative one must not reset state the current turn uses.
+      if (!slot.live) {
+        // nothing: it never started, as far as the client knows
+      } else if (slot.generation === this.generation) {
         this.isSpeaking = false;
         this.isBusy = false;
         this.currentTurnText = "";
@@ -612,6 +703,23 @@ export class TestAgentStreamHandler {
         this.ws.send(JSON.stringify({ type: "turn_end" }));
       }
     }
+  }
+
+  /** Puts what the caller actually heard of the interrupted reply into the conversation, marked as cut off.
+   * Same rule as the phone call handler; the browser reports how much it had played (barge_in / playback). */
+  private recordHeardReply(): void {
+    if (this.ledger.queued === 0 || this.ledger.finished) return;
+    const heard = this.ledger.heard();
+    this.ledger.reset();
+    if (!heard.text) return;
+    console.log(`[TestAgentStream] Caller heard ${heard.playedMs} ms before cutting in: "${heard.text}"`);
+    void recordInterruptedReply({
+      sessionId: this.sessionId,
+      userId: this.userId,
+      clientId: this.clientId,
+      partialText: heard.text,
+      unheardText: heard.unheard,
+    });
   }
 
   // Handle incoming messages from the client (usually raw audio buffers).
@@ -676,8 +784,11 @@ export class TestAgentStreamHandler {
         if (payload.type === "ping") {
           this.ws.send(JSON.stringify({ type: "pong" }));
         } else if (payload.type === "barge_in") {
-          // Client-side VAD detected the user talking over the agent's reply.
+          // Client-side VAD detected the user talking over the agent's reply. playedMs: how much of it had played.
+          this.onPlayback(payload.turnId, payload.playedMs);
           this.triggerBargeIn("client-vad");
+        } else if (payload.type === "playback") {
+          this.onPlayback(payload.turnId, payload.playedMs);
         } else if (payload.type === "set_sensitivity_bias") {
           const value = Number(payload.value);
           if (Number.isFinite(value)) {
@@ -691,7 +802,16 @@ export class TestAgentStreamHandler {
     }
   }
 
+  /** The browser says how many ms of a reply's audio it has played (the drawer's equivalent of Twilio's marks). */
+  private onPlayback(turnId: unknown, playedMs: unknown): void {
+    const ms = Number(playedMs);
+    if (typeof turnId !== "string" || turnId !== this.ledgerTurnId || !Number.isFinite(ms)) return;
+    this.ledger.played(ms);
+  }
+
   private onClose(code: number, reason: Buffer): void {
+    this.closed = true;
+    this.discardSpeculation();
     console.log(`[TestAgentStream] Client disconnected (session ${this.sessionId}), code=${code}, reason="${reason.toString()}", audioChunksReceived=${this.audioChunkCount}.`);
     this.stt.close();
     this.currentSpeakStream?.close();
