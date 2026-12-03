@@ -288,7 +288,6 @@ export default function AnalyticsDashboard() {
                 { title: "Upload Knowledge", desc: "Add FAQs and policies", done: setupStatus.hasKnowledge, href: "/admin/knowledge" },
                 { title: "Configure Phone Routing", desc: "Connect Twilio number", done: setupStatus.hasPhoneNumber, href: "/admin/settings" },
                 { title: "Add a Patient", desc: "Start your follow-up roster", done: setupStatus.hasPatient, href: "/admin/patients" },
-                { title: "Test Your Agent", desc: "Browser test call", done: m.totalCalls > 0, href: "/admin/try-call" },
               ];
               const completedCount = steps.filter((s) => s.done).length;
               return (

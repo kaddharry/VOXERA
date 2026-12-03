@@ -37,7 +37,6 @@ const BASE_NAV_ITEMS: NavItem[] = [
   { href: "/admin/learning", icon: Lightbulb, label: "Agent Learning" },
   { href: "/admin/agents", icon: Bot, label: "Agent Builder" },
   { href: "/admin/knowledge", icon: Database, label: "Hospital Information & Policies" },
-  { href: "/admin/try-call", icon: PhoneCall, label: "Test Agent" },
   { href: "/admin/settings", icon: Settings, label: "Settings" },
 ];
 

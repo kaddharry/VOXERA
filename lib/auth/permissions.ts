@@ -105,7 +105,6 @@ const ADMIN_PAGE_RULES: Array<{ prefix: string; permission: Permission }> = [
   { prefix: "/admin/settings", permission: "settings.manage" },
   { prefix: "/admin/tools", permission: "agents.manage" },
   { prefix: "/admin/knowledge", permission: "agents.manage" },
-  { prefix: "/admin/try-call", permission: "agents.manage" },
   { prefix: "/admin/campaigns", permission: "settings.manage" },
 ];
 
