@@ -399,6 +399,13 @@ function ScorecardStat({
   );
 }
 
+/** Milliseconds of a reply's scheduled audio chunks that have actually played by `now` (AudioContext seconds). */
+function playedMsOf(chunks: { startAt: number; duration: number }[], now: number): number {
+  let sec = 0;
+  for (const c of chunks) sec += Math.min(Math.max(now - c.startAt, 0), c.duration);
+  return Math.round(sec * 1000);
+}
+
 export function TestAgentDrawer() {
   const [open, setOpen] = useState(false);
   const [micSupported, setMicSupported] = useState(false);
@@ -452,6 +459,9 @@ export function TestAgentDrawer() {
   // node that's scheduled but hasn't finished playing yet.
   const scheduledSourcesRef = useRef<AudioBufferSourceNode[]>([]);
   const nextPlayTimeRef = useRef(0);
+  // Where each chunk of the current reply was scheduled (AudioContext seconds), so the server can be told how much
+  // the caller has actually HEARD — on barge-in it keeps only that part of the reply (lib/realtime/playback-ledger.ts).
+  const playbackRef = useRef<{ turnId: string; chunks: { startAt: number; duration: number }[] } | null>(null);
   const orbRef = useRef<AgentVoiceBallHandle | null>(null);
   const rafRef = useRef<number | null>(null);
   const statusRef = useRef<CallStatus>("idle");
@@ -587,6 +597,7 @@ export function TestAgentDrawer() {
   // the gapless-scheduling cursor — used on barge-in (the caller starts
   // talking over the agent) and on call end.
   const stopScheduledAudio = useCallback(() => {
+    playbackRef.current = null;
     for (const node of scheduledSourcesRef.current) {
       try {
         node.stop();
@@ -650,8 +661,10 @@ export function TestAgentDrawer() {
 
   const bargeIn = useCallback(() => {
     if (statusRef.current !== "speaking") return;
+    const pb = playbackRef.current;
+    const playedMs = pb ? playedMsOf(pb.chunks, playbackAudioContextRef.current?.currentTime ?? 0) : undefined;
     stopScheduledAudio();
-    wsRef.current?.send(JSON.stringify({ type: "barge_in" }));
+    wsRef.current?.send(JSON.stringify({ type: "barge_in", turnId: pb?.turnId, playedMs }));
     setStatus("listening");
   }, [stopScheduledAudio]);
 
@@ -837,8 +850,18 @@ export function TestAgentDrawer() {
               nextPlayTimeRef.current = startAt + buffer.duration;
 
               scheduledSourcesRef.current.push(source);
+              const turnId: string | undefined = msg.turnId;
+              if (turnId) {
+                if (playbackRef.current?.turnId !== turnId) playbackRef.current = { turnId, chunks: [] };
+                playbackRef.current.chunks.push({ startAt, duration: buffer.duration });
+              }
               source.onended = () => {
                 scheduledSourcesRef.current = scheduledSourcesRef.current.filter((n) => n !== source);
+                // Tell the server how far this reply has played (not after a barge-in: that already reported it).
+                const pb = playbackRef.current;
+                if (pb && pb.turnId === turnId) {
+                  wsRef.current?.send(JSON.stringify({ type: "playback", turnId, playedMs: playedMsOf(pb.chunks, ctx.currentTime) }));
+                }
                 // Only the last node still playing flips status back —
                 // if others are still scheduled/queued, stay "speaking".
                 if (active.current && scheduledSourcesRef.current.length === 0) {

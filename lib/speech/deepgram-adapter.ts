@@ -21,6 +21,7 @@ export class DeepgramSttAdapter implements LiveSttConnection {
     this.wrapper = new DeepgramLiveWrapper(opts.onTranscript, {
       sampleRate: opts.sampleRate,
       onSpeechStarted: opts.onSpeechStarted,
+      onEndOfTurnCandidate: opts.onEndOfTurnCandidate,
       language: opts.language,
     });
   }

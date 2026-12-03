@@ -84,7 +84,7 @@ export class GnaniLiveSttWrapper implements LiveSttConnection {
     this.turns = new GnaniTurnAssembler((text, isFinal) => this.onTranscriptCb(text, isFinal), this.minSilenceMs, {
       talkingMs: () => this.talkingMs(),
       silenceMs: () => (this.lastSpeechAt ? Date.now() - this.lastSpeechAt : null),
-    });
+    }, undefined, undefined, opts.onEndOfTurnCandidate);
   }
 
   public async connect(): Promise<void> {

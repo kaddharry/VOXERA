@@ -168,6 +168,9 @@ export const CONFIG = {
     } as Record<string, { model: string; label: string }>,
   },
   llm: {
+    // Preemptive turns (lib/realtime/speculative-turn.ts): start preparing the reply when the caller pauses,
+    // during the end-of-turn wait, and release it only once the turn is confirmed. Off with VOXERA_PREEMPTIVE=0.
+    preemptiveTurns: process.env.VOXERA_PREEMPTIVE !== "0",
     // Order is the fallback priority, tried top to bottom by generateReply()
     // (lib/agent/llm.ts) until one succeeds. Groq is now first: Groq's whole
     // product is running open models on custom LPU inference hardware for

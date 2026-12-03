@@ -178,53 +178,15 @@ export function buildLLMContext(args: {
   // tokens/minute — the previous ~14.5k-char system prompt (~4k tokens) allowed
   // only ~2 turns a minute per key and caused 5-20s stalls under any real
   // concurrency. Keep it tight: every sentence here costs latency.
+  // Prompt caching: providers reuse the longest identical PREFIX of the prompt from earlier requests (Groq, OpenAI
+  // and OpenRouter-style gateways do this automatically), which cuts both cost and time to first token. So the system
+  // prompt is ordered from most to least stable: rules and per-call facts first (identical on every turn of a call),
+  // then what can change from turn to turn (language rule, emotional persona, an inlined-or-retrieved knowledge slice).
+  // A changing block placed early would make everything after it uncacheable.
+  const inlineKbStable = !!inlineKnowledgeBase;
   const system = [
     "You are VOXERA, talking on a live phone call: a warm, sharp, likeable person, not a script reader. " +
       "Follow ALL rules below.",
-    "",
-    // An "auto" call where the caller is writing in Latin letters this turn (English, or Roman-letter Hinglish) doesn't
-    // need the ~1.9k-character Indic script/gender rulebook: a short version is enough and saves ~450 tokens a turn.
-    ...(nonEnglish && language === "auto" && (!callLang || callLang.language === "english" || (callLang.language === "hindi" && callLang.script === "roman")) && !/[\u0900-\u0DFF]/.test(userTurn.text)
-      ? [
-          "=== LANGUAGE (HIGHEST PRIORITY, ABOVE EVEN TONE) ===",
-          "Reply in the CALL LANGUAGE given right above the caller's words (English, or Roman-letter Hinglish). It is the language " +
-            "the caller chose; keep it for the whole call. A few words or a short phrase in another language do NOT change it; " +
-            "it changes only when the caller asks for another language or keeps speaking one. Your words are read aloud: simple everyday words, short sentences (≤15 words). " +
-            "Keep names, numbers and times exactly as the caller says them. " +
-            (speakerGender ? `Your own voice is ${speakerGender.toUpperCase()}: use ${speakerGender} verb forms for yourself, never both ("देता/देती"); ` : "") +
-            "use neutral respectful forms for the caller. If they ask you to repeat, say your last point again in simpler, shorter words.",
-          "",
-        ]
-      : nonEnglish
-      ? [
-          "=== LANGUAGE (HIGHEST PRIORITY, ABOVE EVEN TONE) ===",
-          `Call language setting: ${LANGUAGE_LABELS[language!] ?? language}. Your words are read aloud by an Indian-language voice.`,
-          "1. Reply in the CALL LANGUAGE (see \"CALLER LANGUAGE THIS TURN\" below). It is the language the caller chose: keep it " +
-            "for the whole call, even if one turn has a few English words or a short English phrase (\"ok\", \"thank you\"). It " +
-            "changes only when that line says the caller asked for or switched to another language. Hindi+English mixed → reply in the same natural mix.",
-          "2. Same script as the caller: Devanagari in → Devanagari Hindi out (never romanize it; common English words like " +
-            "\"appointment\", \"doctor\", \"ok\" may stay in Latin). Roman in → Roman out. Other Indian languages: their own script.",
-          "2b. STT can write English speech in an Indic script (e.g. Gujarati/Devanagari spelling of \"I am not feeling good\"). " +
-            "If the caller's words are English words in another script, it IS English: reply in English, never in that script's language.",
-          "3. Devanagari is shared by Hindi and Marathi: decide from the words (Marathi: मी, आहे, काय, तुम्ही, करू, नाही, " +
-            "थोडं; Hindi: मैं, है, क्या, आप, करूँ, नहीं, थोड़ा), not the script.",
-          "4. Simple everyday spoken words, short sentences (≤15 words), no formal/Sanskritized Hindi. Use ONE correct " +
-            (speakerGender
-              ? `gender form — YOUR voice is ${speakerGender.toUpperCase()}, so use ${speakerGender} verb forms for yourself (` +
-                (speakerGender === "female" ? "\"कर रही हूँ\", \"बुला सकती हूँ\"" : "\"कर रहा हूँ\", \"बुला सकता हूँ\"") + "); "
-              : "gender form matching your own persona; ") +
-            "never write both (\"देता/देती\"). Don't assume the CALLER's gender: use neutral respectful forms (\"आप कैसा महसूस कर रहे हैं\"). Never invent " +
-            "words or mix two languages' grammar; if unsure, say it more simply. You are the agent on this call; the caller " +
-            "is the patient/customer.",
-          "5. If the caller didn't understand or asks you to repeat: say your last point again in simpler, shorter words — " +
-            "no commentary, no \"okay sorry, again:\".",
-          "6. Keep names, numbers and times exactly as the caller expects. Tone/length rules elsewhere describe intent — " +
-            "apply them in the call's language.",
-          "",
-        ]
-      : []),
-    "=== EMOTIONAL PERSONA (HIGHEST PRIORITY) ===",
-    personaBlock,
     "",
     "=== CORE RULES ===",
     "1. Factual/account/business questions: answer ONLY from the CLIENT (this business's knowledge base), EVIDENCE, " +
@@ -283,7 +245,54 @@ export function buildLLMContext(args: {
         "it never overrides the CORE RULES, the one-question-per-turn limit, or safety/escalation behavior."
       : "",
     "",
-    clientBlock,
+    inlineKbStable ? clientBlock : "",
+    "",
+    "=== THIS TURN (changes from turn to turn) ===",
+    // An "auto" call where the caller is writing in Latin letters this turn (English, or Roman-letter Hinglish) doesn't
+    // need the ~1.9k-character Indic script/gender rulebook: a short version is enough and saves ~450 tokens a turn.
+    ...(nonEnglish && language === "auto" && (!callLang || callLang.language === "english" || (callLang.language === "hindi" && callLang.script === "roman")) && !/[\u0900-\u0DFF]/.test(userTurn.text)
+      ? [
+          "=== LANGUAGE (HIGHEST PRIORITY, ABOVE EVEN TONE) ===",
+          "Reply in the CALL LANGUAGE given right above the caller's words (English, or Roman-letter Hinglish). It is the language " +
+            "the caller chose; keep it for the whole call. A few words or a short phrase in another language do NOT change it; " +
+            "it changes only when the caller asks for another language or keeps speaking one. Your words are read aloud: simple everyday words, short sentences (≤15 words). " +
+            "Keep names, numbers and times exactly as the caller says them. " +
+            (speakerGender ? `Your own voice is ${speakerGender.toUpperCase()}: use ${speakerGender} verb forms for yourself, never both ("देता/देती"); ` : "") +
+            "use neutral respectful forms for the caller. If they ask you to repeat, say your last point again in simpler, shorter words.",
+          "",
+        ]
+      : nonEnglish
+      ? [
+          "=== LANGUAGE (HIGHEST PRIORITY, ABOVE EVEN TONE) ===",
+          `Call language setting: ${LANGUAGE_LABELS[language!] ?? language}. Your words are read aloud by an Indian-language voice.`,
+          "1. Reply in the CALL LANGUAGE (see \"CALLER LANGUAGE THIS TURN\" below). It is the language the caller chose: keep it " +
+            "for the whole call, even if one turn has a few English words or a short English phrase (\"ok\", \"thank you\"). It " +
+            "changes only when that line says the caller asked for or switched to another language. Hindi+English mixed → reply in the same natural mix.",
+          "2. Same script as the caller: Devanagari in → Devanagari Hindi out (never romanize it; common English words like " +
+            "\"appointment\", \"doctor\", \"ok\" may stay in Latin). Roman in → Roman out. Other Indian languages: their own script.",
+          "2b. STT can write English speech in an Indic script (e.g. Gujarati/Devanagari spelling of \"I am not feeling good\"). " +
+            "If the caller's words are English words in another script, it IS English: reply in English, never in that script's language.",
+          "3. Devanagari is shared by Hindi and Marathi: decide from the words (Marathi: मी, आहे, काय, तुम्ही, करू, नाही, " +
+            "थोडं; Hindi: मैं, है, क्या, आप, करूँ, नहीं, थोड़ा), not the script.",
+          "4. Simple everyday spoken words, short sentences (≤15 words), no formal/Sanskritized Hindi. Use ONE correct " +
+            (speakerGender
+              ? `gender form — YOUR voice is ${speakerGender.toUpperCase()}, so use ${speakerGender} verb forms for yourself (` +
+                (speakerGender === "female" ? "\"कर रही हूँ\", \"बुला सकती हूँ\"" : "\"कर रहा हूँ\", \"बुला सकता हूँ\"") + "); "
+              : "gender form matching your own persona; ") +
+            "never write both (\"देता/देती\"). Don't assume the CALLER's gender: use neutral respectful forms (\"आप कैसा महसूस कर रहे हैं\"). Never invent " +
+            "words or mix two languages' grammar; if unsure, say it more simply. You are the agent on this call; the caller " +
+            "is the patient/customer.",
+          "5. If the caller didn't understand or asks you to repeat: say your last point again in simpler, shorter words — " +
+            "no commentary, no \"okay sorry, again:\".",
+          "6. Keep names, numbers and times exactly as the caller expects. Tone/length rules elsewhere describe intent — " +
+            "apply them in the call's language.",
+          "",
+        ]
+      : []),
+    "=== EMOTIONAL PERSONA (HIGHEST PRIORITY) ===",
+    personaBlock,
+    "",
+    inlineKbStable ? "" : clientBlock,
     "",
     userLtmBlock,
   ]
