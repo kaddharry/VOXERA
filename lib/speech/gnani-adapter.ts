@@ -2,6 +2,8 @@ import WebSocket from "ws";
 import { synthesizeGnaniLinear16, type GnaniLanguage } from "../tts/gnani";
 import { DEFAULT_GNANI_VOICE, type GnaniModel } from "../tts/gnani-voices";
 import type { LiveSttConnection, LiveSttOptions, TtsEngine, TtsSynthOpts } from "./types";
+import { GnaniTurnAssembler, RESUME_SPEECH_MS } from "./gnani-turns";
+import { CallerVad } from "../audio/vad";
 
 const GNANI_STT_URL = "wss://api.vachana.ai/stt/v3/stream";
 
@@ -37,11 +39,11 @@ function resolveGnaniSttConfig(language: GnaniLanguage): GnaniSttHeaderConfig {
 
 /**
  * Real-time Gnani/Vachana STT over wss://api.vachana.ai/stt/v3/stream.
- * Unlike DeepgramLiveWrapper, Gnani's own server-side VAD already decides
- * utterance boundaries — every `transcript` message it sends is final
- * (confirmed via their docs: `is_final` is always true), so there's no
- * two-stage word-group buffering to do here, just forward each transcript
- * straight through. `speech_start` is Gnani's VAD-onset signal, mapped to
+ * Gnani's own server-side VAD decides sentence boundaries — every
+ * `transcript` message it sends is final (`is_final` is always true) — but
+ * it closes a sentence at a short pause, so sentences go through
+ * GnaniTurnAssembler, which ends the caller's TURN only after a short,
+ * text-aware hold with no new speech (same idea as Deepgram's endpoint hold). `speech_start` is Gnani's VAD-onset signal, mapped to
  * onSpeechStarted the same way Deepgram's `SpeechStarted` event is.
  *
  * Audio must be sent as EXACT 1024-byte (512-sample) PCM16LE frames at
@@ -63,12 +65,26 @@ export class GnaniLiveSttWrapper implements LiveSttConnection {
   private readonly language: GnaniLanguage;
   private pcmBuffer: Buffer = Buffer.alloc(0);
   private closed = false;
+  /** Gnani's own end-of-sentence silence (sent as x-min-silence-ms). */
+  private readonly minSilenceMs: number;
+  /** Joins sentences split by a short pause into one turn — see lib/speech/gnani-turns.ts. */
+  private readonly turns: GnaniTurnAssembler;
+  /** Local voice activity on the caller's audio, so a resumed sentence is noticed in ~100 ms, not when Gnani says so. */
+  private readonly vad = new CallerVad();
+  private resumeSignalled = false;
+  /** Wall-clock time of the last audio frame the VAD called caller speech (0 = not heard yet). */
+  private lastSpeechAt = 0;
 
   constructor(opts: LiveSttOptions) {
     this.onTranscriptCb = opts.onTranscript;
     this.onSpeechStartedCb = opts.onSpeechStarted;
     this.sampleRate = opts.sampleRate;
     this.language = (opts.language as GnaniLanguage) || "hi-en";
+    this.minSilenceMs = Number(process.env.GNANI_STT_MIN_SILENCE_MS) || (this.sampleRate >= 16000 ? 300 : 400);
+    this.turns = new GnaniTurnAssembler((text, isFinal) => this.onTranscriptCb(text, isFinal), this.minSilenceMs, {
+      talkingMs: () => this.talkingMs(),
+      silenceMs: () => (this.lastSpeechAt ? Date.now() - this.lastSpeechAt : null),
+    });
   }
 
   public async connect(): Promise<void> {
@@ -95,7 +111,8 @@ export class GnaniLiveSttWrapper implements LiveSttConnection {
           // How much silence Gnani waits for before it closes the sentence and transcribes it (default 500 ms) — this
           // is most of the "listen" delay between you stopping and the agent starting to think. Lower = faster;
           // the cost is that a sentence can split at a natural pause, which both call handlers already merge.
-          "x-min-silence-ms": process.env.GNANI_STT_MIN_SILENCE_MS || (this.sampleRate >= 16000 ? "300" : "400"),
+          // A sentence split by that pause is joined back into one turn by GnaniTurnAssembler.
+          "x-min-silence-ms": String(this.minSilenceMs),
         },
       });
       this.ws = socket;
@@ -130,14 +147,17 @@ export class GnaniLiveSttWrapper implements LiveSttConnection {
     });
   }
 
-  private handleMessage(msg: Record<string, unknown>): void {
+  /** Exposed for tests: feeds one Gnani server message through the same path as the socket. */
+  public handleMessage(msg: Record<string, unknown>): void {
     switch (msg.type) {
       case "speech_start":
+        this.turns.speechStarted();
         this.onSpeechStartedCb?.();
         break;
       case "transcript": {
         const text = typeof msg.text === "string" ? msg.text.trim() : "";
-        if (text.length > 0) this.onTranscriptCb(text, true);
+        // Not straight through: a sentence Gnani closed at a short pause may be only half the turn.
+        if (text.length > 0) this.turns.segment(text);
         break;
       }
       case "error":
@@ -147,7 +167,27 @@ export class GnaniLiveSttWrapper implements LiveSttConnection {
     }
   }
 
+  /** CallerVad works in 160-sample frames: 20 ms at 8 kHz, 10 ms at 16 kHz. */
+  private talkingMs(): number {
+    return (this.vad.speechRunMs * 8000) / this.sampleRate;
+  }
+
+  /** Feeds the local VAD; tells the turn assembler the moment the caller starts talking again mid-turn. */
+  public noteAudio(buf: Buffer): void {
+    this.vad.push(buf);
+    if (this.vad.speechRunMs === 0) {
+      this.resumeSignalled = false;
+      return;
+    }
+    this.lastSpeechAt = Date.now();
+    if (!this.resumeSignalled && this.turns.hasPending && this.talkingMs() >= RESUME_SPEECH_MS) {
+      this.resumeSignalled = true;
+      this.turns.speechStarted();
+    }
+  }
+
   public sendAudio(buf: Buffer): void {
+    this.noteAudio(buf);
     if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
     this.pcmBuffer = this.pcmBuffer.length > 0 ? Buffer.concat([this.pcmBuffer, buf]) : buf;
     while (this.pcmBuffer.length >= GnaniLiveSttWrapper.FRAME_BYTES) {
@@ -159,6 +199,7 @@ export class GnaniLiveSttWrapper implements LiveSttConnection {
   public close(): void {
     if (this.closed) return;
     this.closed = true;
+    this.turns.close();
     this.pcmBuffer = Buffer.alloc(0);
     if (this.ws) {
       try {

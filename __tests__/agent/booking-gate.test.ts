@@ -20,6 +20,7 @@ vi.mock("../../lib/scheduler/appointment-reminders", () => ({
 }));
 
 import { dispatchToolCall, getToolsForAgent } from "../../lib/agent/tools";
+import { finishCallBookings, _resetHolds } from "../../lib/agent/deferred-bookings";
 
 const startsAt = () => {
   const d = new Date(Date.now() + 2 * 86_400_000);
@@ -56,7 +57,7 @@ const book = (severity: string | undefined, reason = "caller said so") =>
   dispatchToolCall("book_appointment", { providerId: "doc1", startsAt: startsAt(), durationMinutes: 30, visitType: "consultation", severity, clinicalReason: reason }, ctx).then((r) => JSON.parse(r));
 
 describe("book_appointment — only when genuinely serious", () => {
-  beforeEach(() => vi.clearAllMocks());
+  beforeEach(() => { vi.clearAllMocks(); _resetHolds(); });
 
   it("declines a routine request, books nothing, and leaves a low-priority callback for staff", async () => {
     const db = seed({ said: ["Hello, I'd like an appointment for next week", "Any day is fine"] });
@@ -80,6 +81,9 @@ describe("book_appointment — only when genuinely serious", () => {
     const db = seed({ said: ["The pain is unbearable and the wound is swollen"] });
     const r = await book("serious", "unbearable pain and swelling");
     expect(r).toMatchObject({ success: true, provider: "Dr. Rao" });
+    // Held on the call, written when it ends.
+    expect(db.tables.appointments).toHaveLength(0);
+    await finishCallBookings("s1");
     expect(db.tables.appointments).toHaveLength(1);
     expect(db.tables.appointments[0]).toMatchObject({ patient_id: "pt1", booked_via: "ai_call", severity: "serious" });
     expect(db.tables.appointments[0].priority_score).toBeGreaterThanOrEqual(80);
@@ -91,6 +95,7 @@ describe("book_appointment — only when genuinely serious", () => {
       const db = seed({ said: [said] });
       const r = await book("serious", said);
       expect(r.success, said).toBe(true);
+      await finishCallBookings("s1");
       expect(db.tables.appointments).toHaveLength(1);
     }
   });
@@ -113,6 +118,80 @@ describe("book_appointment — only when genuinely serious", () => {
     const tool = getToolsForAgent(["book_appointment"])[0].function.parameters as { required: string[]; properties: Record<string, unknown> };
     expect(tool.required).toEqual(expect.arrayContaining(["severity", "clinicalReason"]));
     expect(Object.keys(tool.properties)).toEqual(expect.arrayContaining(["severity", "clinicalReason"]));
+  });
+});
+
+describe("book_appointment on a live call — hold now, write at call end", () => {
+  beforeEach(() => { vi.clearAllMocks(); _resetHolds(); });
+  const serious = ["The pain is unbearable and the wound is swollen"];
+  const bookAs = (sessionId: string, patientId: string, at = startsAt()) =>
+    dispatchToolCall("book_appointment", { providerId: "doc1", startsAt: at, durationMinutes: 30, severity: "serious", clinicalReason: "unbearable pain" }, { ...ctx, sessionId, patientId }).then((r) => JSON.parse(r));
+
+  it("confirms straight away with doctor and time, without writing anything yet", async () => {
+    const db = seed({ said: serious });
+    const r = await bookAs("s1", "pt1");
+    expect(r).toMatchObject({ success: true, provider: "Dr. Rao" });
+    expect(r.when).toBeTruthy();
+    expect(r.appointmentId).toMatch(/^hold_/);
+    expect(db.tables.appointments).toHaveLength(0);
+  });
+
+  it("asking twice holds once and books once", async () => {
+    const db = seed({ said: serious });
+    const a = await bookAs("s1", "pt1");
+    const b = await bookAs("s1", "pt1");
+    expect(b.appointmentId).toBe(a.appointmentId);
+    await finishCallBookings("s1");
+    await finishCallBookings("s1");
+    expect(db.tables.appointments).toHaveLength(1);
+  });
+
+  it("a slot held on one call is not offered or given to another caller", async () => {
+    const db = seed({ said: serious });
+    db.tables.patients.push({ id: "pt2", clientId: "client-1", phone: "+912", riskLevel: "high", doNotContact: false });
+    db.tables.session_logs.push({ sessionId: "s2", type: "utterance", ts: 9, payload: { role: "user", text: serious[0] } });
+    expect((await bookAs("s1", "pt1")).success).toBe(true);
+    const other = await bookAs("s2", "pt2");
+    expect(other.success).not.toBe(true);
+    expect(other.error).toMatch(/taken/);
+    const day = startsAt().slice(0, 10);
+    const avail = JSON.parse(await dispatchToolCall("check_appointment_availability", { providerId: "doc1", date: day }, { ...ctx, sessionId: "s2", patientId: "pt2" }));
+    expect(avail.slots.map((x: any) => new Date(x.start).getTime())).not.toContain(new Date(startsAt()).getTime());
+  });
+
+  it("the caller's own held slot shows as theirs, not as unavailable", async () => {
+    seed({ said: serious });
+    await bookAs("s1", "pt1");
+    const avail = JSON.parse(await dispatchToolCall("check_appointment_availability", { providerId: "doc1", date: startsAt().slice(0, 10) }, ctx));
+    expect(avail.alreadyBookedForThisPatient).toHaveLength(1);
+  });
+
+  it("a held booking can be moved or cancelled before the call ends", async () => {
+    const db = seed({ said: serious });
+    const r = await bookAs("s1", "pt1");
+    const later = startsAt().replace("T10:00", "T11:30");
+    const moved = JSON.parse(await dispatchToolCall("reschedule_appointment", { appointmentId: r.appointmentId, newStartsAt: later, newDurationMinutes: 30 }, ctx));
+    expect(moved.success).toBe(true);
+    await finishCallBookings("s1");
+    expect(db.tables.appointments).toHaveLength(1);
+    expect(new Date(db.tables.appointments[0].starts_at).getTime()).toBe(new Date(later).getTime());
+
+    _resetHolds();
+    const db2 = seed({ said: serious });
+    const r2 = await bookAs("s1", "pt1");
+    expect(JSON.parse(await dispatchToolCall("cancel_appointment", { appointmentId: r2.appointmentId }, ctx)).success).toBe(true);
+    await finishCallBookings("s1");
+    expect(db2.tables.appointments).toHaveLength(0);
+  });
+
+  it("if the slot is gone by call end, staff get an urgent callback alert instead of a silent failure", async () => {
+    const db = seed({ said: serious });
+    await bookAs("s1", "pt1");
+    (db as any).rpc = async () => ({ data: null, error: { message: "slot_conflict", code: "P0001" } });
+    await finishCallBookings("s1");
+    expect(db.tables.appointments).toHaveLength(0);
+    await new Promise((r) => setTimeout(r, 20));
+    expect(db.tables.alerts.some((a: any) => /could not be saved/i.test(a.reason) && a.priority === "high")).toBe(true);
   });
 });
 

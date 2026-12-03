@@ -8,6 +8,8 @@ import WebSocket from "ws";
 import { resolveVoiceModel, getClientVoiceSettings } from "../deepgram/tts";
 import { announceGreeting, handleTurn, recordInterruptedReply } from "../agent/orchestrator";
 import { onActionSettled, pendingAnnouncements, markAnnounced, clearActions } from "../agent/background-actions";
+import { finishCallBookings } from "../agent/deferred-bookings";
+import { TurnContinuation } from "../realtime/turn-continuation";
 import { applyEmotionProsody, getEmotionTTSParams, type TTSProsodyParams } from "../emotion/tts-params";
 import type { EmotionLabel, PolicyDirectives } from "../types";
 import { supabase } from "../db/supabase";
@@ -206,6 +208,10 @@ export class TelephonyStreamHandler {
   private isSpeaking = false; // Issue #8: track if TTS is playing for barge-in
   /** The caller's sentence the in-flight turn is answering ("" when idle). */
   private currentTurnText = "";
+  /** When the in-flight turn started (0 when idle). */
+  private turnStartedAt = 0;
+  /** Half a sentence whose reply the caller cut off by carrying on talking — see lib/realtime/turn-continuation.ts. */
+  private continuation = new TurnContinuation();
   private hasEnded = false; // prevent double-invocation of onCallEnded
   private slotReleaseStarted = false;
   private slotRenewTimer: ReturnType<typeof setInterval> | null = null;
@@ -780,6 +786,17 @@ export class TelephonyStreamHandler {
     // isolation a few lines down can opt into "span from first speech"
     // mode specifically for this case.
     let wasMerged = false;
+    if (!this.isBusy) {
+      // The caller paused, the agent began to answer, and the caller carried
+      // on (cutting it off): answer both halves as one sentence, not the
+      // second half on its own as a separate reply.
+      const cont = this.continuation.take(text);
+      if (cont.merged) {
+        console.info(JSON.stringify({ service: "telephony", event: "caller_turn_continued", timestamp: new Date().toISOString(), callSid: this.callSid, sessionId: this.sessionId }));
+        text = cont.text;
+        wasMerged = true;
+      }
+    }
     if (this.isBusy) {
       // Once the agent is talking, an interruption goes through barge-in
       // (triggerBargeIn frees the turn before this transcript arrives).
@@ -799,6 +816,7 @@ export class TelephonyStreamHandler {
     }
     this.isBusy = true;
     this.currentTurnText = text;
+    this.turnStartedAt = Date.now();
     const myGeneration = this.generation;
     const marks = new TurnMarks(Date.now(), this.callerSound.at);
 
@@ -959,6 +977,7 @@ export class TelephonyStreamHandler {
       if (myGeneration === this.generation) {
         this.isBusy = false;
         this.currentTurnText = "";
+        this.turnStartedAt = 0;
         this.currentAbortController = null;
         // Reset turn-level accumulators for next utterance
         this.turnAudioChunks = [];
@@ -1067,8 +1086,11 @@ export class TelephonyStreamHandler {
     this.generation++;
     this.currentSpeakStream?.clear();
     this.currentAbortController?.abort();
+    // Cut off right after it began: the caller was probably still mid-sentence.
+    this.continuation.onBargeIn(this.currentTurnText, this.turnStartedAt);
     this.isBusy = false;
     this.currentTurnText = "";
+    this.turnStartedAt = 0;
 
     console.log(`[TelephonyStream] Barge-in triggered (${reason}) for ${this.callSid}`);
   }
@@ -1099,7 +1121,9 @@ export class TelephonyStreamHandler {
     console.log(`[TelephonyStream] Call ended: ${this.callSid}, duration: ${durationMs}ms`);
 
     this.stopActionWatch?.();
-    setTimeout(() => clearActions(this.sessionId), 5000);
+    // Bookings held during the call are written now that it is over (lib/agent/deferred-bookings.ts).
+    void finishCallBookings(this.sessionId);
+    setTimeout(() => clearActions(this.sessionId), 20_000);
     await this.releaseCallSlot();
     this.stt.close();
     this.currentSpeakStream?.close();

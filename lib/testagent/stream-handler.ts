@@ -2,6 +2,8 @@ import type { WebSocket } from "ws";
 import { nanoid } from "nanoid";
 import { announceGreeting, handleTurn } from "../agent/orchestrator";
 import { onActionSettled, pendingAnnouncements, markAnnounced, clearActions } from "../agent/background-actions";
+import { finishCallBookings } from "../agent/deferred-bookings";
+import { TurnContinuation } from "../realtime/turn-continuation";
 import { synthesize, resolveVoiceModel, getClientVoiceSettings } from "../deepgram/tts";
 import { applyEmotionProsody, getEmotionTTSParams, type TTSProsodyParams } from "../emotion/tts-params";
 import { getAgentWithTenant } from "../db/agents";
@@ -93,6 +95,10 @@ export class TestAgentStreamHandler {
   // one sentence instead of being dropped (same fix as
   // lib/telephony/stream-handler.ts's caller_turn_merged, BUG-E7).
   private currentTurnText = "";
+  /** When the in-flight turn started (0 when idle). */
+  private turnStartedAt = 0;
+  /** Half a sentence whose reply the caller cut off by carrying on talking — see lib/realtime/turn-continuation.ts. */
+  private continuation = new TurnContinuation();
   // Tracks whether TTS audio is currently being sent — used by the
   // server-side RMS barge-in fallback below. Previously this path had no
   // server-side barge-in detection at all, relying entirely on the browser's
@@ -234,7 +240,11 @@ export class TestAgentStreamHandler {
   // Mirrors lib/telephony/stream-handler.ts's triggerBargeIn().
   private triggerBargeIn(reason: string): void {
     this.generation++;
+    // Cut off right after it began: the caller was probably still mid-sentence.
+    if (this.isBusy) this.continuation.onBargeIn(this.currentTurnText, this.turnStartedAt);
     this.isBusy = false;
+    this.currentTurnText = "";
+    this.turnStartedAt = 0;
     this.isSpeaking = false;
     this.turnAudioChunks = [];
     this.currentAbortController?.abort();
@@ -370,6 +380,14 @@ export class TestAgentStreamHandler {
   private async onFinalTranscript(text: string): Promise<void> {
     if (!text.trim()) return;
     const transcriptAt = Date.now();
+    if (!this.isBusy) {
+      // Paused, heard the agent begin, carried on: answer both halves as one sentence.
+      const cont = this.continuation.take(text);
+      if (cont.merged) {
+        console.log(`[TestAgentStream] Caller continued after a pause — answering "${cont.text}" as one sentence.`);
+        text = cont.text;
+      }
+    }
     if (this.isBusy) {
       // Agent already talking: interruptions arrive via barge-in, which frees
       // the turn before a transcript gets here.
@@ -391,6 +409,7 @@ export class TestAgentStreamHandler {
     }
     this.isBusy = true;
     this.currentTurnText = text;
+    this.turnStartedAt = transcriptAt;
     const myGeneration = this.generation;
     this.ws.send(JSON.stringify({ type: "turn_start", serverTs: transcriptAt }));
     // Per-turn latency marks (server clock, ms): see the `latency` object sent with reply_text.
@@ -583,6 +602,7 @@ export class TestAgentStreamHandler {
         this.isSpeaking = false;
         this.isBusy = false;
         this.currentTurnText = "";
+        this.turnStartedAt = 0;
         this.currentAbortController = null;
         this.ws.send(JSON.stringify({ type: "turn_end" }));
         setTimeout(() => this.announcePendingActions(), 300);
@@ -676,7 +696,9 @@ export class TestAgentStreamHandler {
     this.stt.close();
     this.currentSpeakStream?.close();
     this.stopActionWatch?.();
-    setTimeout(() => clearActions(this.sessionId), 5000);
+    // Bookings held during the call are written now that it is over (lib/agent/deferred-bookings.ts).
+    void finishCallBookings(this.sessionId);
+    setTimeout(() => clearActions(this.sessionId), 20_000);
     // A test call teaches the agents the same way a real one does, so
     // learning can be verified end to end from the test drawer.
     if (this.agentId) {

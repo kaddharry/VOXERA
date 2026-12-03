@@ -33,17 +33,27 @@ function logJob(event: string, fields: Record<string, unknown>) {
   console.info(JSON.stringify({ service: "jobs", event, ...fields }));
 }
 
-export async function enqueueJob(kind: string, idempotencyKey: string, payload: Record<string, unknown>): Promise<BackgroundJob | null> {
+export async function enqueueJob(
+  kind: string,
+  idempotencyKey: string,
+  payload: Record<string, unknown>,
+  opts: { runAt?: Date; upsertPayload?: boolean } = {},
+): Promise<BackgroundJob | null> {
   const { data, error } = await supabase.rpc("enqueue_job", {
     p_kind: kind,
     p_idempotency_key: idempotencyKey,
     p_payload: payload,
-    p_run_at: new Date().toISOString(),
+    p_run_at: (opts.runAt ?? new Date()).toISOString(),
     p_max_attempts: 5,
   });
   if (error) {
     logJob("job_enqueue_failed", { kind, idempotencyKey, error: error.message });
     return null;
+  }
+  // enqueue_job keeps the first payload for a key; a job that hasn't run yet can take the newer one.
+  if (opts.upsertPayload && data && (data as BackgroundJob).status === "pending") {
+    const { error: upErr } = await supabase.from("background_jobs").update({ payload }).eq("idempotency_key", idempotencyKey).eq("status", "pending");
+    if (upErr) logJob("job_payload_update_failed", { kind, idempotencyKey, error: upErr.message });
   }
   return data as BackgroundJob;
 }

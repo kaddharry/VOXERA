@@ -17,6 +17,7 @@ import { cancelAppointmentReminders, scheduleAppointmentReminders, triggerWaitli
 import { decideBooking, gatherBookingEvidence, isSeverity, SEVERITIES } from "./triage";
 import { setAppointmentSeverity } from "../db/appointments";
 import { raiseCallAlert } from "../db/alerts";
+import { holdBooking, holdsForSession, heldRangesForProvider, getHold, moveHold, releaseHold, type HeldBooking } from "./deferred-bookings";
 import { recordAdherenceAndCheck } from "./adherence";
 import { ADHERENCE_STATUSES } from "../db/medications";
 import { dispatchMCPTool, getMCPToolsForAgent } from "../mcp/client";
@@ -299,6 +300,8 @@ async function resolveVerifiedPatient(
 async function checkProviderSlot(
   providerId: string,
   startsAt: Date,
+  /** This call's own holds don't block it; every other call's do. */
+  sessionId?: string,
 ): Promise<{ ok: true; providerName: string } | { ok: false; error: string; alternatives: { start: string; label: string }[] }> {
   const provider = await getProviderById(supabaseService, providerId);
   if (!provider) return { ok: false, error: "Unknown provider.", alternatives: [] };
@@ -315,9 +318,12 @@ async function checkProviderSlot(
     timezone: DEFAULT_CLINIC_TIMEZONE,
     slotMinutes: provider.default_slot_minutes,
     workingHours: provider.working_hours as any,
-    existingRanges: (existingRows ?? [])
-      .filter((r: any) => r.status !== "cancelled" && r.status !== "no_show")
-      .map((r: any) => ({ startsAt: r.starts_at, endsAt: r.ends_at })),
+    existingRanges: [
+      ...(existingRows ?? [])
+        .filter((r: any) => r.status !== "cancelled" && r.status !== "no_show")
+        .map((r: any) => ({ startsAt: r.starts_at, endsAt: r.ends_at })),
+      ...heldRangesForProvider(providerId, sessionId),
+    ],
   });
   const target = slots.find((sl) => new Date(sl.start).getTime() === startsAt.getTime());
   if (target?.available) return { ok: true, providerName: provider.name };
@@ -334,6 +340,69 @@ async function checkProviderSlot(
       : `That time isn't on ${provider.name}'s schedule (slots are every ${provider.default_slot_minutes} minutes within working hours).`,
     alternatives,
   };
+}
+
+/** Writes an appointment that passed the identity, severity and slot checks. Idempotent: if this patient already
+ * holds exactly this slot, that appointment is returned. Used straight away off-call, and at call end for a slot
+ * held during a live call (lib/agent/deferred-bookings.ts) — there a conflict (someone took the slot in the
+ * meantime) becomes an urgent staff callback instead of a retry, since the patient was told it was booked. */
+export async function commitHeldBooking(
+  h: Omit<HeldBooking, "holdId" | "heldAt" | "status">,
+  opts: { onConflict?: "throw" | "alert" } = {},
+): Promise<any> {
+  const findExisting = async () => {
+    const { data } = await supabaseService
+      .from("appointments")
+      .select("*")
+      .eq("provider_id", h.providerId)
+      .eq("patient_id", h.patientId)
+      .eq("starts_at", new Date(h.startsAt).toISOString())
+      .not("status", "in", "(cancelled,no_show)")
+      .limit(1);
+    return data?.[0];
+  };
+  const existing = await findExisting();
+  if (existing) return existing;
+  let appointment: any;
+  try {
+    appointment = await bookAppointment(supabaseService, {
+      tenantId: h.tenantId,
+      clientId: h.clientId,
+      providerId: h.providerId,
+      patientId: h.patientId,
+      startsAt: new Date(h.startsAt).toISOString(),
+      endsAt: new Date(h.endsAt).toISOString(),
+      visitType: h.visitType as any,
+      notes: h.notes,
+      bookedVia: "ai_call",
+      bookedBySessionId: h.sessionId || null,
+    });
+  } catch (err) {
+    if (!(err instanceof AppointmentConflictError) || opts.onConflict !== "alert") throw err;
+    const raced = await findExisting();
+    if (raced) return raced;
+    console.error(`[tools] held slot was taken before the call ended (${h.providerName}, ${h.startsAt})`);
+    if (h.sessionId) {
+      await raiseCallAlert(supabaseService, {
+        clientId: h.clientId,
+        patientId: h.patientId,
+        sessionId: h.sessionId,
+        kind: "Booking could not be saved",
+        detail: `The patient was told they are booked with ${h.providerName} on ${formatSlotLabel(h.startsAt)}, but that slot was taken before the call ended. Please call them to arrange another time.`,
+        priority: "high",
+      }).catch((e) => console.error("[tools] raiseCallAlert failed:", e));
+    }
+    return undefined;
+  }
+  await setAppointmentSeverity(supabaseService, appointment.id, {
+    severity: h.severity as any,
+    reason: h.severityReason,
+    priorityScore: h.priorityScore,
+  });
+  await scheduleAppointmentReminders(supabaseService, appointment, h.tenantId).catch((err) =>
+    console.error("[tools] scheduleAppointmentReminders failed:", err),
+  );
+  return appointment;
 }
 
 export async function dispatchToolCall(name: string, args: Record<string, any>, context: ToolCallContext): Promise<string> {
@@ -448,14 +517,23 @@ export async function dispatchToolCall(name: string, args: Record<string, any>, 
         const mine = (existingRows ?? [])
           .filter((r: any) => context.patientId && r.patient_id === context.patientId && r.status !== "cancelled" && r.status !== "no_show")
           .map((r: any) => ({ start: r.starts_at, label: formatSlotLabel(r.starts_at, timezone) }));
+        if (sessionId) {
+          for (const h of holdsForSession(sessionId)) {
+            if (h.providerId === args.providerId && dateKeyInZone(new Date(h.startsAt)) === args.date) mine.push({ start: h.startsAt, label: formatSlotLabel(h.startsAt, timezone) });
+          }
+        }
         const slots = computeDaySlots({
           dateKey: args.date,
           timezone,
           slotMinutes: provider.default_slot_minutes,
           workingHours: provider.working_hours as any,
-          existingRanges: (existingRows ?? [])
-            .filter((r: any) => r.status !== "cancelled" && r.status !== "no_show")
-            .map((r: any) => ({ startsAt: r.starts_at, endsAt: r.ends_at })),
+          existingRanges: [
+            ...(existingRows ?? [])
+              .filter((r: any) => r.status !== "cancelled" && r.status !== "no_show")
+              .map((r: any) => ({ startsAt: r.starts_at, endsAt: r.ends_at })),
+            // Slots held on live calls (this one included) aren't open either.
+            ...heldRangesForProvider(args.providerId),
+          ],
         });
         const nowMs = Date.now();
         const allOpen = slots.filter((s) => s.available && new Date(s.start).getTime() > nowMs);
@@ -555,32 +633,41 @@ export async function dispatchToolCall(name: string, args: Record<string, any>, 
         }
         // Real-time slot check against the provider's working hours and existing
         // bookings, so a free-hand time can't land outside the schedule.
-        const slotCheck = await checkProviderSlot(args.providerId, startsAt);
+        const slotCheck = await checkProviderSlot(args.providerId, startsAt, sessionId);
         if (!slotCheck.ok) {
           result = JSON.stringify({ error: slotCheck.error, availableSlots: slotCheck.alternatives });
           break;
         }
+        const held: Omit<HeldBooking, "holdId" | "heldAt" | "status"> = {
+          sessionId: sessionId ?? "",
+          clientId,
+          tenantId,
+          providerId: args.providerId,
+          providerName: slotCheck.providerName,
+          patientId: verified.patientId,
+          startsAt: startsAt.toISOString(),
+          endsAt: endsAt.toISOString(),
+          visitType: args.visitType,
+          notes: args.notes,
+          severity: decision.severity,
+          severityReason: [String(args.clinicalReason ?? "").slice(0, 200), ...decision.reasons].filter(Boolean).join(" · ").slice(0, 500),
+          priorityScore: decision.priorityScore,
+        };
+        // On a live call: hold the slot and confirm now; the appointment is written when the call ends
+        // (lib/agent/deferred-bookings.ts), so the conversation never stalls on the database write.
+        if (sessionId) {
+          const hold = await holdBooking(held);
+          result = JSON.stringify({
+            success: true,
+            appointmentId: hold.holdId,
+            provider: slotCheck.providerName,
+            when: formatSlotLabel(hold.startsAt),
+            message: "Booked: the slot is reserved for this patient and saved to the calendar automatically. Tell the patient the doctor, day and time now in one short sentence. Do not call more tools.",
+          });
+          break;
+        }
         try {
-          const appointment = await bookAppointment(supabaseService, {
-            tenantId,
-            clientId,
-            providerId: args.providerId,
-            patientId: verified.patientId,
-            startsAt: startsAt.toISOString(),
-            endsAt: endsAt.toISOString(),
-            visitType: args.visitType,
-            notes: args.notes,
-            bookedVia: "ai_call",
-            bookedBySessionId: sessionId ?? null,
-          });
-          await setAppointmentSeverity(supabaseService, appointment.id, {
-            severity: decision.severity,
-            reason: [String(args.clinicalReason ?? "").slice(0, 200), ...decision.reasons].filter(Boolean).join(" · ").slice(0, 500),
-            priorityScore: decision.priorityScore,
-          });
-          await scheduleAppointmentReminders(supabaseService, appointment, tenantId).catch((err) =>
-            console.error("[tools] scheduleAppointmentReminders failed:", err),
-          );
+          const appointment = await commitHeldBooking(held);
           result = JSON.stringify({
             success: true,
             appointmentId: appointment.id,
@@ -600,6 +687,27 @@ export async function dispatchToolCall(name: string, args: Record<string, any>, 
         const verified = await resolveVerifiedPatient(context);
         if (!verified.ok) {
           result = JSON.stringify({ error: verified.error });
+          break;
+        }
+        const heldR = getHold(String(args.appointmentId ?? ""));
+        if (heldR) {
+          if (heldR.status !== "held" || heldR.patientId !== verified.patientId || heldR.sessionId !== sessionId) {
+            result = JSON.stringify({ error: "Could not find that appointment for this caller." });
+            break;
+          }
+          const newStart = parseStartsAt(args.newStartsAt);
+          if (!newStart || newStart.getTime() < Date.now()) {
+            result = JSON.stringify({ error: "newStartsAt must be a valid future ISO 8601 datetime." });
+            break;
+          }
+          const minutes = Number(args.newDurationMinutes) > 0 ? Number(args.newDurationMinutes) : 30;
+          const check = await checkProviderSlot(heldR.providerId, newStart, sessionId);
+          if (!check.ok) {
+            result = JSON.stringify({ error: check.error, availableSlots: check.alternatives });
+            break;
+          }
+          const moved = await moveHold(heldR.holdId, newStart.toISOString(), new Date(newStart.getTime() + minutes * 60_000).toISOString());
+          result = JSON.stringify({ success: !!moved, appointmentId: heldR.holdId, provider: heldR.providerName, when: formatSlotLabel(newStart.toISOString()), message: "Moved. Tell the patient the new day and time in one short sentence." });
           break;
         }
         const appointment = await getAppointmentByIdUnscoped(supabaseService, args.appointmentId);
@@ -637,6 +745,12 @@ export async function dispatchToolCall(name: string, args: Record<string, any>, 
         const verified = await resolveVerifiedPatient(context);
         if (!verified.ok) {
           result = JSON.stringify({ error: verified.error });
+          break;
+        }
+        const heldC = getHold(String(args.appointmentId ?? ""));
+        if (heldC) {
+          const ok = heldC.patientId === verified.patientId && heldC.sessionId === sessionId && !!(await releaseHold(heldC.holdId));
+          result = ok ? JSON.stringify({ success: true, message: "Cancelled." }) : JSON.stringify({ error: "Could not find that appointment for this caller." });
           break;
         }
         const appointment = await getAppointmentByIdUnscoped(supabaseService, args.appointmentId);
