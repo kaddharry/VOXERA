@@ -34,12 +34,12 @@ describe("GnaniTurnAssembler — pauses inside one sentence", () => {
 
   it("a finished sentence ends the turn as soon as Gnani's text lands (Gnani's own delay already covers the wait)", () => {
     const { a, finals, stoppedAgo } = harness();
-    stoppedAgo(700);
+    stoppedAgo(800);
     a.segment("I need an appointment for tomorrow at 9 pm.");
     expect(finals).toEqual(["I need an appointment for tomorrow at 9 pm."]);
   });
 
-  it("uses the same total silence as the Deepgram path: ~0.55 s done, ~0.95 s unclear, ~1.8 s trailing off", () => {
+  it("uses the same total silence as the Deepgram path: ~0.75 s done, ~1.2 s unclear, ~1.8 s trailing off", () => {
     const { a, stoppedAgo } = harness();
     stoppedAgo(500);
     expect(a.holdFor("What are your visiting hours?")).toBe(target("complete") - 500);
@@ -59,7 +59,7 @@ describe("GnaniTurnAssembler — pauses inside one sentence", () => {
     startsTalking(); // the local VAD hears the caller again
     a.speechStarted();
     vi.advanceTimersByTime(1500);
-    stoppedAgo(600);
+    stoppedAgo(800);
     a.segment("tomorrow at 9 pm.");
     expect(finals).toEqual(["I need to book an appointment for tomorrow at 9 pm."]);
   });
@@ -70,7 +70,7 @@ describe("GnaniTurnAssembler — pauses inside one sentence", () => {
     a.segment("mujhe kal ke liye appointment chahiye.");
     vi.advanceTimersByTime(CONFIG.stt.gnaniResumeFallbackMs + 500); // still talking: keeps waiting
     expect(finals).toEqual([]);
-    stoppedAgo(600);
+    stoppedAgo(800);
     a.segment("subah nau baje.");
     expect(finals).toEqual(["mujhe kal ke liye appointment chahiye. subah nau baje."]);
   });
@@ -83,7 +83,7 @@ describe("GnaniTurnAssembler — pauses inside one sentence", () => {
     caller.talking = 20; // first frames of new speech
     vi.advanceTimersByTime(40);
     expect(finals).toEqual([]);
-    stoppedAgo(600);
+    stoppedAgo(800);
     a.segment("and it hurts a lot.");
     expect(finals).toEqual(["my knee is swollen and it hurts a lot."]);
   });
@@ -124,17 +124,17 @@ describe("GnaniTurnAssembler — pauses inside one sentence", () => {
     a.speechStarted();
     a.segment("subah nau baje ka");
     a.speechStarted();
-    stoppedAgo(700);
+    stoppedAgo(800);
     a.segment("appointment chahiye.");
     expect(finals).toEqual(["mujhe kal subah nau baje ka appointment chahiye."]);
   });
 
   it("two separate questions with a real gap between them stay two turns", () => {
     const { a, finals, stoppedAgo } = harness();
-    stoppedAgo(700);
+    stoppedAgo(800);
     a.segment("What time do you open?");
     vi.advanceTimersByTime(4000);
-    stoppedAgo(700);
+    stoppedAgo(800);
     a.segment("And do I need to bring anything?");
     expect(finals).toEqual(["What time do you open?", "And do I need to bring anything?"]);
   });
