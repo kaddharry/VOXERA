@@ -7,6 +7,11 @@ import { reduceTranscript, type TranscriptTurn } from "../../../lib/realtime/tra
 import type { TurnLatency } from "../../../lib/realtime/turn-latency";
 import { EngineDiagnosticPanel, type DiagnosticEmotionResult } from "../../_components/EngineDashboard";
 
+/** Ref callback for a live transcript box: runs on every render, so the box follows new words as they arrive. */
+function followBottom(el: HTMLElement | null) {
+  if (el) el.scrollTop = el.scrollHeight;
+}
+
 interface ActiveCall {
   id: string;
   sessionId?: string;
@@ -466,8 +471,12 @@ function LiveDashboardInner() {
   const lastTurnText = focusedLiveState?.transcript[turnCount - 1]?.text;
   useEffect(() => {
     const el = transcriptContainerRef.current;
-    if (el) el.scrollTop = el.scrollHeight;
-  }, [turnCount, lastTurnText]);
+    if (!el) return;
+    el.scrollTop = el.scrollHeight;
+    // Once more after layout settles (bubble meta / fonts can add height after this effect runs).
+    const raf = requestAnimationFrame(() => { el.scrollTop = el.scrollHeight; });
+    return () => cancelAnimationFrame(raf);
+  }, [turnCount, lastTurnText, sessionId]);
 
   const activeCall = activeCalls.find((c) => (c.sessionId || c.id) === sessionId);
   const recentCall = recentCalls.find((c) => (c.sessionId || c.id) === sessionId) ?? replayCallMeta;
@@ -605,7 +614,7 @@ function LiveDashboardInner() {
                     )}
                   </div>
 
-                  <div className="flex min-h-[110px] max-h-[150px] flex-1 flex-col gap-1.5 overflow-y-auto text-[12px]">
+                  <div ref={followBottom} className="flex min-h-[110px] max-h-[150px] flex-1 flex-col gap-1.5 overflow-y-auto text-[12px]">
                     {lastTurns.length === 0 ? (
                       <div className="flex flex-1 items-center justify-center italic text-[var(--console-text-dim)]">
                         Waiting for the first turn…

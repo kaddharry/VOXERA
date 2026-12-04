@@ -344,7 +344,7 @@ export function LiveCallMonitor({
                 <h3 className="text-[10px] font-bold uppercase tracking-wider text-[var(--color-text-muted)] mb-2 flex items-center">
                   <MessageSquare className="w-3.5 h-3.5 mr-1" /> Live Transcript Stream
                 </h3>
-                <div className="bg-[var(--color-bg-elevated)] rounded-lg p-3 border border-[var(--color-border-subtle)] max-h-48 overflow-y-auto space-y-2">
+                <div ref={(el) => { if (el) el.scrollTop = el.scrollHeight; }} className="bg-[var(--color-bg-elevated)] rounded-lg p-3 border border-[var(--color-border-subtle)] max-h-48 overflow-y-auto space-y-2">
                   {liveState.transcript.length === 0 ? (
                     <p className="text-[11.5px] text-[var(--color-text-muted)] italic">Waiting for turn transcript…</p>
                   ) : (
