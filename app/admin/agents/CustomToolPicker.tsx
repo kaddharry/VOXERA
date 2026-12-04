@@ -16,7 +16,7 @@ export function CustomToolPicker({ enabledTools, onChange }: { enabledTools: str
     return () => { current = false; };
   }, []);
 
-  return <section className="rounded-xl border border-[var(--color-border-subtle)] p-4">
+  return <section className="min-w-0 rounded-xl border border-[var(--color-border-subtle)] p-3">
     <div className="flex items-center gap-2"><span className="flex size-7 items-center justify-center rounded-lg bg-violet-400/10 text-violet-300"><Code2 className="size-3.5" /></span><h3 className="text-[13px] font-bold text-[var(--color-text-primary)]">Saved custom tools</h3><span className="rounded-full bg-[var(--color-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--color-text-muted)]">{tools.length}</span></div>
     <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">Reusable HTTP actions from Tools. Select an action to give this agent access; open it to inspect its endpoint and input fields.</p>
     {loading ? <p className="mt-3 flex items-center gap-2 text-xs text-[var(--color-text-muted)]"><Loader2 className="size-3 animate-spin" />Loading saved tools…</p> : tools.length ? <div className="mt-3 divide-y divide-[var(--color-border-subtle)] overflow-hidden rounded-lg border border-[var(--color-border-subtle)]">
@@ -28,7 +28,7 @@ export function CustomToolPicker({ enabledTools, onChange }: { enabledTools: str
         return <div key={tool.functionName} className="bg-[var(--color-bg-surface)]">
           <div className="flex items-center gap-2.5 px-3 py-2.5">
             <span className="flex size-8 flex-none items-center justify-center rounded-lg border border-violet-300/20 bg-violet-400/10 text-violet-200"><Code2 className="size-4" /></span>
-            <button type="button" onClick={() => setExpanded(isOpen ? null : tool.functionName)} aria-expanded={isOpen} className="min-w-0 flex-1 text-left"><span className="block truncate text-[11.5px] font-semibold text-[var(--color-text-primary)]">{tool.name}</span><span className="block truncate text-[10px] text-[var(--color-text-muted)]">{tool.description}</span></button>
+            <button type="button" onClick={() => setExpanded(isOpen ? null : tool.functionName)} aria-expanded={isOpen} className="min-w-0 flex-1 text-left"><span className="block truncate text-[11.5px] font-semibold text-[var(--color-text-primary)]">{tool.name}</span><span className="mt-0.5 block line-clamp-2 break-words text-[10px] leading-snug text-[var(--color-text-muted)]">{tool.description}</span></button>
             <input aria-label={`Enable ${tool.name}`} type="checkbox" checked={selected} disabled={tool.status !== "active"} onChange={() => onChange(selected ? enabledTools.filter((id) => id !== tool.functionName) : [...enabledTools, tool.functionName])} className="accent-violet-500" />
             {tool.status !== "active" && <span className="rounded bg-amber-400/10 px-1.5 py-0.5 text-[9px] text-amber-200">Disabled</span>}
             <button type="button" onClick={() => setExpanded(isOpen ? null : tool.functionName)} aria-label={`${isOpen ? "Hide" : "Show"} details for ${tool.name}`} aria-expanded={isOpen} className="rounded p-1 text-[var(--color-text-muted)]">{isOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}</button>

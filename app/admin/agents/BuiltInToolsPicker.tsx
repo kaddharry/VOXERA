@@ -23,7 +23,7 @@ export function BuiltInToolsPicker({ enabledTools, onChange }: { enabledTools: s
 
   const toggle = (id: string) => onChange(enabledTools.includes(id) ? enabledTools.filter((item) => item !== id) : [...enabledTools, id]);
 
-  return <section className="rounded-xl border border-[var(--color-border-subtle)] p-4">
+  return <section className="min-w-0 rounded-xl border border-[var(--color-border-subtle)] p-3">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <div className="flex items-center gap-2"><span className="flex size-7 items-center justify-center rounded-lg bg-cyan-400/10 text-cyan-300"><Wrench className="size-3.5" /></span><h3 className="text-[13px] font-bold text-[var(--color-text-primary)]">Voxera built-in tools</h3><span className="rounded-full bg-[var(--color-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--color-text-muted)]">{tools.length}</span></div>
@@ -40,7 +40,7 @@ export function BuiltInToolsPicker({ enabledTools, onChange }: { enabledTools: s
         return <div key={tool.id} className="bg-[var(--color-bg-surface)]">
           <div className="flex items-center gap-2.5 px-3 py-2.5">
             <button type="button" onClick={() => toggle(tool.id)} aria-pressed={selected} aria-label={`${selected ? "Disable" : "Enable"} ${tool.name}`} className={`flex size-8 flex-none items-center justify-center rounded-lg border transition-colors ${tool.category === "Appointments" ? "border-cyan-300/20 bg-cyan-400/10 text-cyan-200" : "border-amber-300/20 bg-amber-400/10 text-amber-200"} ${selected ? "ring-1 ring-violet-400/70" : "hover:border-[var(--color-border-active)]"}`}><Icon className="size-4" /></button>
-            <button type="button" onClick={() => toggle(tool.id)} className="min-w-0 flex-1 text-left"><span className="block truncate text-[11.5px] font-semibold text-[var(--color-text-primary)]">{tool.name}</span><span className="block truncate text-[10px] text-[var(--color-text-muted)]">{tool.description}</span></button>
+            <button type="button" onClick={() => toggle(tool.id)} className="min-w-0 flex-1 text-left"><span className="block truncate text-[11.5px] font-semibold text-[var(--color-text-primary)]">{tool.name}</span><span className="mt-0.5 block line-clamp-2 break-words text-[10px] leading-snug text-[var(--color-text-muted)]">{tool.description}</span></button>
             {selected && <Check aria-label="Enabled" className="size-3.5 text-violet-300" />}
             <button type="button" onClick={() => setExpanded(isOpen ? null : tool.id)} aria-expanded={isOpen} aria-label={`${isOpen ? "Hide" : "Show"} details for ${tool.name}`} className="rounded p-1 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)]">{isOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}</button>
           </div>
