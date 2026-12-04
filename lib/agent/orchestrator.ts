@@ -37,6 +37,28 @@ import { BOOKING_HINT } from "./booking-intent";
 import { actionsContext, unannounceSince } from "./background-actions";
 import { decidePolicy } from "./policy";
 
+
+/**
+ * Starts the per-call database lookups the FIRST turn would otherwise wait for (patient context, care plan, learning
+ * context, inline knowledge base, booking block). The call's start event knows agentId/patientId seconds before the
+ * caller's first reply, and each lookup is cached for 30 s, so by the time the first turn runs they are all cache hits.
+ * Live-measured before this: the first turn spent ~3.6 s "thinking" (the later turns ~1 s) on these cold reads.
+ * Fire-and-forget: every failure is swallowed, the turn does its own lookup as before.
+ */
+export function prewarmCallContext(input: { agentId?: string; patientId?: string; clientId: string }): void {
+  void (async () => {
+    const agent = input.agentId ? await getAgentWithTenantCached(supabaseService, input.agentId).catch(() => null) : null;
+    const clientId = agent ? agent.tenant_auth_user_id : input.clientId;
+    await Promise.allSettled([
+      input.patientId ? getPatientCallContextCached(supabaseService, input.patientId) : undefined,
+      input.patientId ? getCarePlanContextCached(supabaseService, clientId, input.patientId) : undefined,
+      getLearningContext({ clientId, agentId: agent?.id ?? null, patientId: input.patientId }),
+      getInlineKnowledgeBase(clientId),
+      agent?.tenant_id ? buildBookingContext(supabaseService, agent.tenant_id, agent.enabledTools ?? []) : undefined,
+    ]);
+  })().catch(() => undefined);
+}
+
 export interface TurnInput {
   sessionId: string;
   userId: string;
