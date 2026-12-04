@@ -6,9 +6,19 @@ import { APPOINTMENT_TOOL_OPTIONS, type GeneratedAgentDraft } from "../../../../
 import { getTenantIdForUser } from "../../../../../lib/db/agents";
 import { makeFunctionName, type MCPRemoteTool } from "../../../../../lib/mcp/client";
 import { customToolFunctionName, type CustomToolRow } from "../../../../../lib/tools/custom";
+import { APPOINTMENT_TOOLS, CARE_TOOLS, RESERVATION_TOOLS } from "../../../../../lib/agent/tools";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+
+/** Every built-in action the Tools tab offers (appointments, care plan,
+ * reservations). The request schema used to accept only the five appointment
+ * ids, so enabling any care-plan tool made "Regenerate prompt" fail with
+ * "invalid payload". */
+const BUILT_IN_TOOLS = new Map<string, string>(
+  [...APPOINTMENT_TOOLS, ...CARE_TOOLS, ...RESERVATION_TOOLS].map((tool) => [tool.function.name, tool.function.description ?? ""]),
+);
+for (const option of APPOINTMENT_TOOL_OPTIONS) if (!BUILT_IN_TOOLS.has(option.id)) BUILT_IN_TOOLS.set(option.id, option.description);
 
 const RequestSchema = z.object({
   description: z.string().min(1).max(2000),
@@ -16,8 +26,8 @@ const RequestSchema = z.object({
   tone: z.string().max(300).optional(),
   language: z.string().max(20).optional(),
   speechProvider: z.enum(["deepgram", "gnani"]).optional(),
-  enabledTools: z.array(z.string().max(80)).max(20).refine(
-    (ids) => ids.every((id) => APPOINTMENT_TOOL_OPTIONS.some((tool) => tool.id === id) || /^(mcp_[a-z0-9_]{8,64}|custom_[a-f0-9]{24})$/.test(id)),
+  enabledTools: z.array(z.string().max(80)).max(60).refine(
+    (ids) => ids.every((id) => BUILT_IN_TOOLS.has(id) || /^(mcp_[a-z0-9_]{8,64}|custom_[a-f0-9]{24})$/.test(id)),
     "Unknown tool selected",
   ).optional(),
   knowledgeConnected: z.boolean().optional(),
@@ -175,7 +185,7 @@ export async function POST(request: NextRequest) {
       config.tone ? `DESIRED VOICE:\n${config.tone}` : "DESIRED VOICE: infer a specific, natural voice from the business and caller context.",
       `CALL LANGUAGE: ${config.language ?? "en-IN"}`,
       `SPEECH PROVIDER: ${config.speechProvider ?? "deepgram"}`,
-      `ENABLED TOOLS: ${(config.enabledTools ?? []).length ? [...APPOINTMENT_TOOL_OPTIONS.filter((tool) => config.enabledTools!.includes(tool.id)).map((tool) => `${tool.id}: ${tool.description}`), ...mcpToolDescriptions, ...customToolDescriptions].join("; ") : "none"}`,
+      `ENABLED TOOLS: ${(config.enabledTools ?? []).length ? [...(config.enabledTools ?? []).filter((id) => BUILT_IN_TOOLS.has(id)).map((id) => `${id}: ${BUILT_IN_TOOLS.get(id)}`), ...mcpToolDescriptions, ...customToolDescriptions].join("; ") : "none"}`,
       toolUsageGuidance(config.enabledTools ?? []) ? `TOOL USAGE RULES (fold these into the system_prompt's allowed-actions section in the agent's own voice):\n${toolUsageGuidance(config.enabledTools ?? [])}` : "",
       config.currentPrompt?.trim()
         ? `CURRENT PROMPT (regenerating: keep this agent's purpose, call flow, tone and business facts; update it to match the ENABLED TOOLS, KNOWLEDGE BASE and TOOL USAGE RULES above; do not drop steps that still apply):\n${config.currentPrompt.trim()}`
