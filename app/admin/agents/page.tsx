@@ -257,7 +257,7 @@ export default function AgentBuilderPage() {
         </button>
       </header>
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 lg:grid-cols-[280px_1fr]">
+      <div className="grid min-h-0 min-w-0 flex-1 grid-cols-1 lg:grid-cols-[280px_minmax(0,1fr)]">
         {/* Agent list — its own scroll region, independent of the editor
             panel, so neither pushes the page itself into scrolling. */}
         <div className="flex min-h-0 flex-col border-r border-[var(--color-border-subtle)]">
@@ -329,7 +329,7 @@ export default function AgentBuilderPage() {
         </div>
 
         {/* Editor */}
-        <div className="flex min-h-0 flex-col">
+        <div className="flex min-h-0 min-w-0 flex-col">
           {!isEditing ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-3 px-6 text-center">
               <Bot className="w-8 h-8 text-[var(--color-text-muted)]" />
@@ -388,7 +388,7 @@ export default function AgentBuilderPage() {
                 ))}
               </div>
 
-              <div className="min-h-0 flex-1 overflow-y-auto p-6 flex flex-col gap-6">
+              <div className="min-h-0 min-w-0 flex-1 overflow-y-auto overflow-x-hidden p-6 flex flex-col gap-6">
                 {tab === "persona" && (
                   <>
                     <div>
