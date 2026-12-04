@@ -413,6 +413,13 @@ export function TestAgentDrawer() {
   const [error, setError] = useState<string | null>(null);
   const [turns, setTurns] = useState<TranscriptTurn[]>([]);
   const [interim, setInterim] = useState("");
+  // Transcript auto-scroll: follow new lines while the reader is at (or near)
+  // the bottom; if they scroll up to re-read, leave them there and offer a
+  // "Jump to latest" button instead of yanking the view away.
+  const transcriptRef = useRef<HTMLDivElement | null>(null);
+  const followTranscriptRef = useRef(true);
+  const lastTranscriptScrollTopRef = useRef(0);
+  const [showJumpToLatest, setShowJumpToLatest] = useState(false);
   const [emotionHistory, setEmotionHistory] = useState<EmotionHistoryPoint[]>([]);
   const [agents, setAgents] = useState<Agent[]>([]);
   const [selectedAgentId, setSelectedAgentId] = useState<string>(""); // "" = demo agent
@@ -673,7 +680,42 @@ export function TestAgentDrawer() {
     wsRef.current?.send(JSON.stringify({ type: "set_sensitivity_bias", value }));
   }, []);
 
+  const scrollTranscriptToBottom = useCallback((smooth = false) => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    lastTranscriptScrollTopRef.current = Math.max(0, el.scrollHeight - el.clientHeight);
+    followTranscriptRef.current = true;
+    setShowJumpToLatest(false);
+  }, []);
+
+  const onTranscriptScroll = useCallback(() => {
+    const el = transcriptRef.current;
+    if (!el) return;
+    const atBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    // Only an upward scroll means the reader wants to re-read. Scroll events
+    // arrive a frame late, after more lines may already have been added, so
+    // "not at the bottom" alone would also catch our own auto-scroll.
+    const movedUp = el.scrollTop < lastTranscriptScrollTopRef.current - 2;
+    lastTranscriptScrollTopRef.current = el.scrollTop;
+    if (atBottom) {
+      followTranscriptRef.current = true;
+      setShowJumpToLatest(false);
+    } else if (movedUp) {
+      followTranscriptRef.current = false;
+      setShowJumpToLatest(true);
+    }
+  }, []);
+
+  // New turn, a growing agent reply, the live "you're saying…" line or an
+  // error: keep the newest line in view.
+  useEffect(() => {
+    if (followTranscriptRef.current) scrollTranscriptToBottom();
+    else setShowJumpToLatest(true);
+  }, [turns, interim, error, scrollTranscriptToBottom]);
+
   const startCall = useCallback(async () => {
+    followTranscriptRef.current = true;
     setError(null);
     callStartAtRef.current = Date.now();
     if (!getMicSupport()) {
@@ -1265,7 +1307,8 @@ export function TestAgentDrawer() {
           </div>
 
           {/* RIGHT — continuous conversation */}
-          <div className="flex-1 min-w-0 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-3">
+          <div className="relative flex-1 min-w-0 min-h-0 flex flex-col">
+          <div ref={transcriptRef} onScroll={onTranscriptScroll} className="flex-1 min-w-0 min-h-0 overflow-y-auto px-5 py-4 flex flex-col gap-3">
             {turns.length === 0 && !interim ? (
               <div className="flex flex-1 flex-col items-center justify-center gap-7 px-6 py-10 text-center">
                 <AgentVoiceBall size={80} active={false} />
@@ -1357,6 +1400,16 @@ export function TestAgentDrawer() {
                 {error}
               </div>
             )}
+          </div>
+          {showJumpToLatest && (turns.length > 0 || interim) && (
+            <button
+              type="button"
+              onClick={() => scrollTranscriptToBottom(true)}
+              className="absolute bottom-4 left-1/2 -translate-x-1/2 rounded-full border border-[var(--console-border)] bg-[var(--console-surface-raised)] px-3.5 py-1.5 text-[11.5px] font-semibold text-[var(--console-text)] shadow-lg hover:border-[var(--console-violet)]/50"
+            >
+              ↓ Jump to latest
+            </button>
+          )}
           </div>
         </div>
       </div>
