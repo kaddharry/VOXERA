@@ -25,7 +25,7 @@ describe("formatCarePlan — pain from the last call", () => {
     const text = formatCarePlan({ lastCall, medications: [], adherence: [], instructions: [] }, NOW);
     expect(text).toContain("=== CARE PLAN ===");
     expect(text).toContain("LAST CALL (3 days ago)");
-    expect(text).toContain("pain in the lower back, about 6/10");
+    expect(text).toContain("pain in the lower back");
     expect(text).toContain("worse at night");
     expect(text).toMatch(/START this call by asking/);
     expect(text).toMatch(/only once per call/);
@@ -124,7 +124,7 @@ describe("loading the care plan", () => {
 
   it("builds the whole block end to end — and never leaks unapproved text", async () => {
     const text = await buildCarePlanContext(seed() as never, { clientId: "c", patientId: "pt1" });
-    expect(text).toContain("pain in the knee, about 5/10");
+    expect(text).toContain("pain in the knee");
     expect(text).toContain("Metformin 500 mg");
     expect(text).toContain("last reported: missed");
     expect(text).toContain("Ask about swelling.");

@@ -28,19 +28,26 @@ const STRONG_ASK = /(speak|talk|switch|reply|answer|बात|बोल|bolo|bol
 const NEG_AFTER = /^\s*(?:(?:mein|me|में|मे)\s+)?(nahi|nahin|नहीं|नही|मत|ना\b|not\b|no\b)/i;
 const NEG_BEFORE = /(\bnot|\bno|\bnot in|नहीं|मत)\s*$/i;
 
+/** A negation ("nahi", "not", "नहीं") later in the same clause: "पंजाबी मुझे suit नहीं करती" is a complaint, not a request. */
+const NEG_IN_CLAUSE = /(nahi|nahin|नहीं|नही|नहि|ਨਹੀਂ|ਨਹੀ|નથી|\bnot\b|\bno\b|\bdon'?t\b|\bstop\b|मत\b|बंद)/i;
+/** The caller is asking WHY the agent used a language, or objecting to it — never a request for it. */
+const COMPLAINT = /(\bwhy\b|kyun|kyu\b|क्यों|क्यूँ|क्यूं|जवाब दे (रही|रहा)|reply(ing)? in|answering in|replied in|\bstop\b|मत (बोल|कर))/i;
+
 /** The language the caller explicitly asks the agent to use in this turn, or null.
  * When several are named ("Hindi nahi, English mein bolo"), the one not negated
  * and mentioned last wins. */
 export function detectLanguageRequest(text: string): RequestedLanguage | null {
   if (!ASK_WORD.test(text)) return null;
   if (IDENTITY.test(text) && !STRONG_ASK.test(text)) return null;
+  if (COMPLAINT.test(text)) return null;
   const mentions: Array<{ lang: RequestedLanguage; at: number }> = [];
   for (const [lang, re] of LANGUAGE_WORDS) {
     for (const m of text.matchAll(re)) {
       const at = m.index ?? 0;
       const after = text.slice(at + m[0].length, at + m[0].length + 12);
       const before = text.slice(Math.max(0, at - 8), at);
-      if (NEG_AFTER.test(after) || NEG_BEFORE.test(before)) continue;
+      const clauseRest = text.slice(at + m[0].length).split(/[,.;?!।॥]/)[0].slice(0, 40);
+      if (NEG_AFTER.test(after) || NEG_BEFORE.test(before) || NEG_IN_CLAUSE.test(clauseRest)) continue;
       mentions.push({ lang, at });
     }
   }

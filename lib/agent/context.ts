@@ -42,6 +42,9 @@ const LANGUAGE_LABELS: Record<string, string> = {
 
 // Matches natural hand-off phrasing so we can tell the model "you already
 // offered this" instead of letting it repeat the offer verbatim every turn.
+/** An agent turn that asked the patient to rate their pain ("scale of one to ten", "1 से 10", "out of ten"). */
+const PAIN_SCALE_ASK_RE = /(scale|rate|rating|out of (10|ten)|(1|one) to (10|ten)|(1|one) (se|से) (10|ten|दस)|एक से दस|1 से 10|ਇੱਕ ਤੋਂ ਦਸ)/i;
+
 export const HANDOFF_OFFER_RE = /\b(someone|somebody)\s+from\s+the\s+team\b|\bgrab\s+someone\b|\bteammate\s+to\s+jump\s+in\b|\bconnect\s+you\s+with\b|\bcare\s+team\b|\bfollow\s+up\s+with\s+you\b|केयर\s*टीम/i;
 
 export interface LLMContext {
@@ -159,7 +162,10 @@ export function buildLLMContext(args: {
   const alreadyOfferedHandoff = retrieved.stm.some(
     (t) => t.role === "agent" && HANDOFF_OFFER_RE.test(t.text)
   );
-  const policyBlock = policyToPrompt(policy, alreadyOfferedHandoff);
+  const policyBlock = policyToPrompt(policy, alreadyOfferedHandoff) +
+    (retrieved.stm.some((t) => t.role === "agent" && PAIN_SCALE_ASK_RE.test(t.text))
+      ? "\nYou ALREADY asked for a pain rating on this call: do NOT ask for a number or scale again."
+      : "");
   const stmBlock = truncate(formatStm(retrieved.stm, userTurn.id), 3000);
 
   // FR-11: Build dynamic emotion persona for this turn — uses the locked
@@ -217,6 +223,9 @@ export function buildLLMContext(args: {
       "narrate what you're about to do — just do it.",
     "10. NEVER INVENT THE CALLER'S NAME. Use a name only if it is in PATIENT CONTEXT or the caller said it on this call; " +
       "otherwise say \"hello\" / \"hi there\" and, if you need it, ask \"may I have your name?\". Never guess a name, title or relationship.",
+    "11. PAIN: let the patient describe it in their own words. You may ask for a 1-to-10 rating AT MOST ONCE per call, and never " +
+      "if STM shows you already asked or the patient objected. Never invent or repeat a number they have not said on THIS call. " +
+      "If they say \"what should I do?\", give the next safe step (the care team is informed / call their doctor) instead of another question.",
     "",
     customInstructions?.trim()
       ? "=== AGENT-SPECIFIC INSTRUCTIONS (from this agent's creator) ===\n" +

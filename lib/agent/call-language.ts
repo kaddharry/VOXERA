@@ -10,8 +10,8 @@ import { detectLanguageRequest, looksLikeTransliteratedEnglish, type RequestedLa
  *   1. The caller's first real sentence (3+ words) sets it.
  *   2. An explicit request ("English mein baat karo", "can you speak Hindi")
  *      switches it at once, for the rest of the call.
- *   3. Without asking, it switches only when the caller says two real
- *      sentences in a row in another language. Short bits ("ok", "thank you",
+ *   3. Without asking, it switches only between English and Hindi, and only when the caller says two real
+ *      sentences in a row in the other one (never to a regional language: that is STT noise on a bad line). Short bits ("ok", "thank you",
  *      "haan ji") never switch it.
  * Pure function of the turn history, so it works the same for phone calls,
  * the browser test drawer and the /api/turn test page. */
@@ -91,6 +91,9 @@ export function resolveCallLanguage(callerTurns: string[]): CallLanguageState | 
       streak = null;
       continue;
     }
+    // Noisy audio makes the STT write random Gurmukhi / Gujarati / Tamil... : a minor language is never switched to
+    // on its own, only when the caller asks for it (handled above) or opens the call in it.
+    if (seen.language !== "english" && seen.language !== "hindi") { streak = null; continue; }
     streak = streak && streak.language === seen.language
       ? { ...streak, count: streak.count + 1, script: seen.script }
       : { language: seen.language, count: 1, script: seen.script };
