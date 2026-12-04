@@ -47,4 +47,32 @@ describe("POST /api/admin/agents/generate — Regenerate prompt with tools", () 
     expect(res.status).toBe(400);
     expect((await res.json()).error).toBe("invalid payload");
   });
+
+  const replyShapes: Record<string, string> = {
+    "real line breaks inside the prompt string": '{"name":"Aarti","description":"d","system_prompt":"You are Aarti.\n\nIdentity: care coordinator.\n\tBe warm.","greeting":"Hi"}'.replace(/\\n/g, "\n").replace(/\\t/g, "\t"),
+    "a sentence before and after the JSON": 'Here is the updated agent:\n{"name":"Aarti","description":"d","system_prompt":"You are Aarti.","greeting":"Hi"}\nLet me know!',
+    "a ```json fence with text around it": 'Sure!\n```json\n{"name":"Aarti","description":"d","system_prompt":"You are Aarti.","greeting":"Hi"}\n```',
+    "a leaked <think> block": '<think>The user wants {a prompt}.</think>{"name":"Aarti","description":"d","system_prompt":"You are Aarti.","greeting":"Hi"}',
+  };
+  for (const [shape, text] of Object.entries(replyShapes)) {
+    it(`parses a draft with ${shape}`, async () => {
+      mockGenerateReply.mockResolvedValue({ usedLive: true, text });
+      const res = await post({ description: "x", enabledTools: ALL_BUILT_INS });
+      const data = await res.json();
+      expect(res.status, JSON.stringify(data)).toBe(200);
+      expect(data.agent.system_prompt).toMatch(/^You are Aarti\./);
+    });
+  }
+
+  it("asks for a high enough output budget for long prompts", async () => {
+    await post({ description: "x", currentPrompt: "y".repeat(5900) });
+    expect(mockGenerateReply.mock.calls[0][0].maxOutputTokens).toBeGreaterThanOrEqual(4000);
+  });
+
+  it("explains a cut-off reply instead of a generic error", async () => {
+    mockGenerateReply.mockResolvedValue({ usedLive: true, truncated: true, text: '{"name":"Aarti","system_prompt":"You are Aar' });
+    const res = await post({ description: "x" });
+    expect(res.status).toBe(502);
+    expect((await res.json()).error).toMatch(/ran out of room/);
+  });
 });

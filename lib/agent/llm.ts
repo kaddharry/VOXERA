@@ -694,7 +694,7 @@ export async function generateReply(args: {
             if (streaming) emitClauseOnce(finalText);
           }
         }
-        return { text: finalText, model: modelForCall, usedLive: true, provider: provider.name };
+        return { text: finalText, model: modelForCall, usedLive: true, provider: provider.name, truncated: hitTokenLimit };
       };
 
       // Try the model this turn needs; if its daily/minute quota is exhausted (429), try the next one for the
