@@ -96,6 +96,7 @@ const recordInterruptedReplyMock = vi.fn().mockResolvedValue(undefined);
 vi.mock("../../lib/agent/orchestrator", () => ({
   handleTurn: (...args: any[]) => handleTurnMock(...args),
   recordInterruptedReply: (...args: any[]) => recordInterruptedReplyMock(...args),
+  prewarmCallContext: () => undefined,
 }));
 
 function makeMockWs() {

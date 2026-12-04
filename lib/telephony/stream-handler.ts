@@ -6,7 +6,7 @@ import { computeRmsEnergy } from "../audio/acoustic";
 import { nanoid } from "nanoid";
 import WebSocket from "ws";
 import { resolveVoiceModel, getClientVoiceSettings } from "../deepgram/tts";
-import { announceGreeting, handleTurn, recordInterruptedReply } from "../agent/orchestrator";
+import { announceGreeting, handleTurn, prewarmCallContext, recordInterruptedReply } from "../agent/orchestrator";
 import { onActionSettled, pendingAnnouncements, markAnnounced, clearActions } from "../agent/background-actions";
 import { finishCallBookings } from "../agent/deferred-bookings";
 import { TurnContinuation } from "../realtime/turn-continuation";
@@ -691,6 +691,7 @@ export class TelephonyStreamHandler {
         // their first utterance (at least a second or two of real time),
         // this has almost always already connected, so the ~50-150ms
         // handshake doesn't sit on the first turn's critical path either.
+        prewarmCallContext({ agentId: this.agentId, patientId: this.patientId, clientId: this.clientId });
         this.prewarmSpeakStream();
         this.voiceSetupPromise = this.setupVoiceForCall().then(() => {
           if (!this.useBufferedTts) {
