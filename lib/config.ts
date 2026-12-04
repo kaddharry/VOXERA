@@ -115,6 +115,10 @@ export const CONFIG = {
     /** Sustained speech required to interrupt the agent on energy alone
      * (before/without a transcript) — longer than any "mm-hm"/"yeah". */
     bargeInSustainedMs: 650,
+    /** Test drawer: after the browser reports the caller talking over the agent, how long to wait for proof
+     * (real words, or bargeInSustainedMs of loud speech) before treating it as echo/noise and carrying on. Gnani
+     * sends text only after the caller pauses, so this covers a short sentence plus that delay. */
+    bargeInConfirmMs: 2200,
     /** A transcript-triggered barge-in also needs this much near-field speech
      * in the last second, else it is a background voice / STT hallucination. */
     minSpeechForBargeInMs: 100,

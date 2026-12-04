@@ -6,7 +6,7 @@ import { finishCallBookings } from "../agent/deferred-bookings";
 import { TurnContinuation } from "../realtime/turn-continuation";
 import { TurnSlot, sameTurnText } from "../realtime/speculative-turn";
 import { PlaybackLedger } from "../realtime/playback-ledger";
-import { isHesitationOnly, isNoiseFragment } from "../telephony/stream-handler";
+import { isHesitationOnly, isNoiseFragment, isRealInterruption } from "../telephony/stream-handler";
 import { synthesize, resolveVoiceModel, getClientVoiceSettings } from "../deepgram/tts";
 import { applyEmotionProsody, getEmotionTTSParams, type TTSProsodyParams } from "../emotion/tts-params";
 import { getAgentWithTenant } from "../db/agents";
@@ -83,7 +83,8 @@ export interface TestAgentStreamHandlerOptions {
 export class TestAgentStreamHandler {
   /** Language the caller explicitly asked for; pins the reply language and STT. */
   private languageLock: RequestedLanguage | null = null;
-  private loudChunkStreak = 0;
+  /** Sustained loud caller speech while the agent is busy or audible (server-side barge-in fallback). */
+  private loudSpeechMs = 0;
   /** Server clock: the last audio chunk with real sound in it. */
   private lastCallerSoundAt = 0;
   private ws: WebSocket;
@@ -108,7 +109,21 @@ export class TestAgentStreamHandler {
   private ledger = new PlaybackLedger((BROWSER_TTS_SAMPLE_RATE * 2) / 1000);
   /** turnId whose playback the ledger tracks; the browser's playback reports name it. */
   private ledgerTurnId: string | null = null;
+  /** False while the ledger tracks the greeting or an announcement: those are not replies to record on barge-in. */
+  private ledgerIsReply = false;
   private closed = false;
+  /**
+   * The browser heard the caller over the agent: the agent has gone quiet, but the reply is only PAUSED until the
+   * interruption is confirmed by real words or sustained speech. The agent's own voice coming back through the
+   * mic (the speaker echo the browser's echo cancellation misses) used to cut replies off for good — e.g. right
+   * after "one moment, let me check the calendar", so the caller never heard the slots. Clauses the model makes
+   * meanwhile wait in `held`.
+   */
+  private softBarge: { at: number; timer: ReturnType<typeof setTimeout>; held: string[]; reason: string } | null = null;
+  /** When the last soft barge-in was let go as noise: real words arriving just after still interrupt. */
+  private softBargeResumedAt = 0;
+  /** Sends one clause of the current reply to TTS (set per turn; used to resume after a false barge-in). */
+  private speakClause: ((clause: string) => void) | null = null;
   // Tracks whether TTS audio is currently being sent — used by the
   // server-side RMS barge-in fallback below. Previously this path had no
   // server-side barge-in detection at all, relying entirely on the browser's
@@ -254,6 +269,11 @@ export class TestAgentStreamHandler {
   // sending {type:"barge_in"}, or by the server-side RMS fallback below.
   // Mirrors lib/telephony/stream-handler.ts's triggerBargeIn().
   private triggerBargeIn(reason: string): void {
+    if (this.softBarge) {
+      clearTimeout(this.softBarge.timer);
+      this.softBarge = null;
+    }
+    this.softBargeResumedAt = 0;
     this.discardSpeculation();
     // Exactly what the caller heard before cutting in (the browser's playback reports), not what was generated.
     this.recordHeardReply();
@@ -272,6 +292,39 @@ export class TestAgentStreamHandler {
     console.log(`[TestAgentStream] Barge-in (${reason}) — generation now ${this.generation}.`);
   }
 
+  /** The browser's VAD says the caller is talking over the agent: go quiet now, decide in a moment (see softBarge). */
+  private softBargeIn(reason: string): void {
+    if (this.softBarge) return;
+    if (!this.isAgentAudible()) return; // nothing to interrupt
+    this.currentSpeakStream?.clear();
+    const timer = setTimeout(() => this.settleSoftBarge(), CONFIG.vad.bargeInConfirmMs);
+    this.softBarge = { at: Date.now(), timer, held: [], reason };
+    console.log(`[TestAgentStream] Possible barge-in (${reason}) — agent paused, waiting for the caller's words.`);
+  }
+
+  /** Nothing real came in time. Still hearing sound: wait a little more; otherwise carry on with the reply. */
+  private settleSoftBarge(): void {
+    const sb = this.softBarge;
+    if (!sb) return;
+    const stillSound = Date.now() - this.lastCallerSoundAt < 300;
+    if (stillSound && Date.now() - sb.at < CONFIG.vad.bargeInConfirmMs * 2) {
+      sb.timer = setTimeout(() => this.settleSoftBarge(), 400);
+      return;
+    }
+    if (stillSound) {
+      // Sound all along for twice the window: that is the caller talking.
+      this.triggerBargeIn(`${sb.reason}, sustained`);
+      return;
+    }
+    this.softBarge = null;
+    this.softBargeResumedAt = Date.now();
+    // Say again from the start of the clause that was cut, then whatever the model wrote meanwhile.
+    const again = [...this.ledger.remaining(), ...sb.held];
+    console.log(`[TestAgentStream] Barge-in not confirmed (no words from the caller) — resuming the reply${again.length ? ` from "${again[0].slice(0, 40)}"` : ""}.`);
+    this.ledger.reset();
+    for (const clause of again) this.speakClause?.(clause);
+  }
+
   // STT message handler — provider-agnostic, shared by whichever
   // LiveSttConnection `stt` currently points at.
   private onSttTranscript = (text: string, isFinal: boolean): void => {
@@ -279,6 +332,18 @@ export class TestAgentStreamHandler {
     // finals, so we can tell "STT is receiving audio but never finalizing"
     // apart from "no audio is reaching STT at all."
     console.log(`[STT ${isFinal ? "FINAL" : "interim"}] "${text}"`);
+
+    // While a possible interruption is being checked (or just after one was let go), real words make it a barge-in;
+    // anything else — a listening sound, the agent's own voice misheard — is dropped instead of becoming a turn.
+    const checking = this.softBarge || (this.softBargeResumedAt && Date.now() - this.softBargeResumedAt < 3000 && this.isAgentAudible());
+    if (checking) {
+      if (isRealInterruption(text)) {
+        this.triggerBargeIn("caller spoke");
+      } else {
+        if (isFinal) console.log(`[TestAgentStream] Ignoring "${text}" during a possible barge-in (not real words).`);
+        return;
+      }
+    }
 
     this.ws.send(JSON.stringify({ type: isFinal ? "transcript_final" : "transcript_interim", text }));
 
@@ -306,16 +371,28 @@ export class TestAgentStreamHandler {
     }
 
     const myGeneration = this.generation;
-    // Not part of the conversation's replies: a barge-in on it records nothing.
+    // Tracked so the server knows when it has finished playing, but not a reply: a barge-in on it records nothing.
     this.ledger.reset();
     this.ledgerTurnId = turnId;
+    this.ledgerIsReply = false;
+    this.ledger.clauseQueued(text);
     const { stream: speakStream, ready: speakStreamReady } = this.ensureSpeakStream();
-    speakStream.setSegmentDoneHandler?.(() => {});
+    speakStream.setSegmentDoneHandler?.(() => {
+      if (myGeneration === this.generation) this.ledger.clauseDone();
+    });
     speakStream.setAudioHandler((audioChunk) => {
       if (myGeneration !== this.generation) return; // barge-in happened mid-greeting
+      if (this.softBarge) return;
       this.isSpeaking = true;
+      this.ledger.audio(audioChunk.length);
       this.ws.send(JSON.stringify({ type: "reply_audio_chunk", turnId, audio: audioChunk.toString("base64"), sampleRate: BROWSER_TTS_SAMPLE_RATE }));
     });
+    this.speakClause = (clause) => {
+      if (myGeneration !== this.generation) return;
+      this.ledger.clauseQueued(clause);
+      speakStream.sendText(clause);
+      speakStream.flush();
+    };
     await speakStreamReady;
     if (myGeneration !== this.generation) return;
     speakStream.sendText(text);
@@ -327,7 +404,7 @@ export class TestAgentStreamHandler {
   /** The background booking worker finished while the agent was idle (or the turn that asked for it was
    * cancelled): say the result now instead of leaving the caller wondering. */
   private announcePendingActions(): void {
-    if (this.isBusy || this.isSpeaking) return;
+    if (this.isBusy || this.isSpeaking || this.softBarge) return;
     const next = pendingAnnouncements(this.sessionId)[0];
     if (!next?.confirmation) return;
     markAnnounced(next);
@@ -459,7 +536,8 @@ export class TestAgentStreamHandler {
    */
   private onEndOfTurnCandidate(raw: string): void {
     if (!CONFIG.llm.preemptiveTurns || this.closed || this.useBufferedTts) return;
-    if (this.isBusy || this.isSpeaking) return;
+    // Busy or still audible: the caller's words go through the merge / barge-in paths instead.
+    if (this.isAgentAudible()) return;
     if (!raw.trim() || isHesitationOnly(raw) || isNoiseFragment(raw)) return;
     const text = this.continuation.pending ? `${this.continuation.pending} ${raw.trim()}` : raw.trim();
     if (this.specSlot && !this.specSlot.discarded && sameTurnText(this.specSlot.text, text)) return;
@@ -505,6 +583,7 @@ export class TestAgentStreamHandler {
       // A new reply: what the caller hears of it is tracked from scratch.
       this.ledger.reset();
       this.ledgerTurnId = replyTurnId;
+      this.ledgerIsReply = true;
       this.ws.send(JSON.stringify({ type: "turn_start", serverTs: now }));
     });
 
@@ -601,6 +680,7 @@ export class TestAgentStreamHandler {
         });
         speakStream.setAudioHandler((audioChunk) => {
           if (slot.generation !== this.generation) return; // stale — dropped by barge-in
+          if (this.softBarge) return; // paused: the caller may be interrupting
           this.isSpeaking = true;
           if (!marks.firstAudioAt) {
             marks.firstAudioAt = Date.now();
@@ -630,8 +710,12 @@ export class TestAgentStreamHandler {
       let prosodyParams: TTSProsodyParams | null = null;
 
       // Clauses are spoken in order, each as soon as it is ready (a speculative turn holds them until confirmed).
-      slot.setDeliver((clause) => {
+      const speak = (clause: string) => {
         if (slot.generation !== this.generation) return; // stale — dropped by barge-in
+        if (this.softBarge) {
+          this.softBarge.held.push(clause);
+          return;
+        }
         const shaped = prosodyParams ? applyEmotionProsody(clause, prosodyParams) : clause;
         if (!marks.firstClauseAt) marks.firstClauseAt = Date.now();
         void speakStreamReady.then(() => {
@@ -641,7 +725,9 @@ export class TestAgentStreamHandler {
           speakStream.sendText(shaped);
           speakStream.flush();
         });
-      });
+      };
+      slot.whenLive(() => { this.speakClause = speak; });
+      slot.setDeliver(speak);
 
       const output = await handleTurn(turnInput, {
         abortSignal: slot.abort.signal,
@@ -708,7 +794,7 @@ export class TestAgentStreamHandler {
   /** Puts what the caller actually heard of the interrupted reply into the conversation, marked as cut off.
    * Same rule as the phone call handler; the browser reports how much it had played (barge_in / playback). */
   private recordHeardReply(): void {
-    if (this.ledger.queued === 0 || this.ledger.finished) return;
+    if (!this.ledgerIsReply || this.ledger.queued === 0 || this.ledger.finished) return;
     const heard = this.ledger.heard();
     this.ledger.reset();
     if (!heard.text) return;
@@ -754,19 +840,18 @@ export class TestAgentStreamHandler {
       const chunkRms = computeRmsEnergy(message);
       // when the caller last made real sound: the start of the clock for "how long until the agent speaks"
       if (chunkRms > 400) this.lastCallerSoundAt = Date.now();
-      if (this.isSpeaking) {
-        const rms = chunkRms;
-        if (rms > CONFIG.telephony.bargeInEnergyThreshold * 1.5) {
-          this.loudChunkStreak++;
-          if (this.loudChunkStreak >= 6) {
-            this.loudChunkStreak = 0;
-            this.triggerBargeIn(`rms=${rms.toFixed(0)} sustained`);
-          }
-        } else {
-          this.loudChunkStreak = 0;
+      // Same rule as the phone handler: sustained speech (CONFIG.vad.bargeInSustainedMs) while the agent is preparing
+      // OR playing a reply interrupts it. While it is still preparing, that is the caller carrying on after a pause:
+      // the half-made reply is dropped before it can start over them, and the next transcript is answered together
+      // with the first half (TurnContinuation) — one reply, as on calls.
+      if (this.isAgentAudible() && chunkRms > CONFIG.telephony.bargeInEnergyThreshold * 1.5) {
+        this.loudSpeechMs += message.length / 32; // 16 kHz PCM16: 32 bytes per ms
+        if (this.loudSpeechMs >= CONFIG.vad.bargeInSustainedMs) {
+          this.loudSpeechMs = 0;
+          this.triggerBargeIn(`rms=${chunkRms.toFixed(0)} sustained${this.isSpeaking ? "" : " (while preparing)"}`);
         }
       } else {
-        this.loudChunkStreak = 0;
+        this.loudSpeechMs = 0;
       }
 
       // It's raw binary audio -> pump to STT, and accumulate for turn-level
@@ -786,7 +871,7 @@ export class TestAgentStreamHandler {
         } else if (payload.type === "barge_in") {
           // Client-side VAD detected the user talking over the agent's reply. playedMs: how much of it had played.
           this.onPlayback(payload.turnId, payload.playedMs);
-          this.triggerBargeIn("client-vad");
+          this.softBargeIn("client-vad");
         } else if (payload.type === "playback") {
           this.onPlayback(payload.turnId, payload.playedMs);
         } else if (payload.type === "set_sensitivity_bias") {
@@ -807,10 +892,20 @@ export class TestAgentStreamHandler {
     const ms = Number(playedMs);
     if (typeof turnId !== "string" || turnId !== this.ledgerTurnId || !Number.isFinite(ms)) return;
     this.ledger.played(ms);
+    // Everything of it has played: the agent is quiet again (the turn itself ended when the model finished).
+    if (!this.isBusy && this.ledger.finished) this.isSpeaking = false;
+  }
+
+  /** The caller can hear the agent, or is about to: a reply is being made, or its audio hasn't finished playing in
+   * the browser yet (its playback reports). The drawer's equivalent of the phone handler's isAgentAudible(). */
+  private isAgentAudible(): boolean {
+    return this.isBusy || this.isSpeaking || !!this.softBarge || (this.ledger.queued > 0 && !this.ledger.finished);
   }
 
   private onClose(code: number, reason: Buffer): void {
     this.closed = true;
+    if (this.softBarge) clearTimeout(this.softBarge.timer);
+    this.softBarge = null;
     this.discardSpeculation();
     console.log(`[TestAgentStream] Client disconnected (session ${this.sessionId}), code=${code}, reason="${reason.toString()}", audioChunksReceived=${this.audioChunkCount}.`);
     this.stt.close();

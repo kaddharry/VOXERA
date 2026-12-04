@@ -73,6 +73,19 @@ export class PlaybackLedger {
     return this.clauses.length;
   }
 
+  /** The clauses from the first one not fully played, whole: what to say again when an interruption turns out to
+   * have been nothing (echo, a cough) — restarted from the start of the clause that was cut, not mid-sentence. */
+  remaining(): string[] {
+    let start = 0;
+    for (let i = 0; i < this.clauses.length; i++) {
+      const c = this.clauses[i];
+      const end = start + c.audioMs;
+      if (!(c.done && c.audioMs > 0 && end <= this.playedMs + 1)) return this.clauses.slice(i).map((x) => x.text);
+      start = end;
+    }
+    return [];
+  }
+
   heard(): HeardReply {
     const heardParts: string[] = [];
     const unheardParts: string[] = [];

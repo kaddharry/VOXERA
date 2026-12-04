@@ -135,6 +135,22 @@ function tokenize(text: string): string[] {
   return text.toLowerCase().replace(/['’-]/g, "").replace(/[^\p{L}\p{M}\s]/gu, " ").split(/\s+/).filter(Boolean);
 }
 
+/** Has a word that means "stop" even on its own ("no", "wait", "रुको"). */
+export function hasStopWord(text: string): boolean {
+  return tokenize(text).some((w) => STOP_WORDS.has(w));
+}
+
+/**
+ * Words that really are the caller interrupting: two or more meaningful words, or one that means "stop". A single
+ * odd word ("ਪਾਈਦੀ" — the agent's own voice from the speaker, misheard), a listening sound or a hesitation is not.
+ * Shared by both call handlers.
+ */
+export function isRealInterruption(text: string): boolean {
+  if (isBackchannel(text) || isNoiseFragment(text) || isHesitationOnly(text)) return hasStopWord(text);
+  const words = tokenize(text).filter((w) => !BACKCHANNEL_WORDS.has(w) && !HESITATION_WORDS.has(w));
+  return words.length >= 2 || hasStopWord(text);
+}
+
 /** True when `text` is only listening noises/acknowledgements ("yeah okay", "hmm", "I see", "haan ji"). */
 export function isBackchannel(text: string): boolean {
   const words = tokenize(text);
@@ -343,13 +359,24 @@ export class TelephonyStreamHandler {
     this.init().catch((err) => this.onInitFailed(err));
   }
 
+  /** The eager (default provider) STT connection's handshake; see setupVoiceForCall's swap. */
+  private sttConnectPromise: Promise<void> | null = null;
+
   private async init() {
     // The call slot itself is a lease taken by the incoming webhook (keyed
     // by CallSid, in Postgres) and kept alive from the "start" event on —
     // see holdCallSlot(). Nothing to acquire before Twilio says who the
     // call is.
     if (this.hasEnded) return;
-    await this.stt.connect();
+    const stt = this.stt;
+    this.sttConnectPromise = stt.connect();
+    try {
+      await this.sttConnectPromise;
+    } catch (err) {
+      // Replaced by the agent's own provider (Gnani) meanwhile: that connection is the one that matters.
+      if (this.stt !== stt) return;
+      throw err;
+    }
     console.log(`[TelephonyStream] STT ready for session: ${this.sessionId}`);
   }
 
@@ -460,7 +487,15 @@ export class TelephonyStreamHandler {
           // Swap the eagerly-opened default (Deepgram) STT connection for
           // the resolved provider's — only non-Deepgram calls pay this one
           // reconnect, see the constructor's comment.
-          this.stt.close();
+          // Closing a socket that is still mid-handshake throws ("WebSocket was closed before the connection was
+          // established") and used to fail the whole call: every Gnani call whose agent loaded faster than
+          // Deepgram's handshake stayed silent. Let the handshake settle first (same as the test drawer).
+          await this.sttConnectPromise?.catch(() => {});
+          try {
+            this.stt.close();
+          } catch (err) {
+            console.warn(`[TelephonyStream] closing the default STT for ${this.callSid} failed (ignored):`, err);
+          }
           this.stt = createLiveStt(this.speechProvider, {
             sampleRate: 8000,
             language: this.language,
@@ -733,8 +768,14 @@ export class TelephonyStreamHandler {
    * STT hallucinating words out of noise).
    */
   private bargeInVerdict(text: string): "barge" | "ignore" {
-    if (isBackchannel(text) || isNoiseFragment(text)) return "ignore";
-    if (this.vad.isCalibrated() && this.vad.recentSpeechMs(1000) < CONFIG.vad.minSpeechForBargeInMs) {
+    // Same rule as the test drawer: two meaningful words or a "stop" word. One odd word is usually the agent's own
+    // voice misheard (speakerphone echo); real speech that keeps going still interrupts on energy (onVadActivity).
+    if (!isRealInterruption(text)) return "ignore";
+    // Deepgram's words arrive while the caller is still talking, so the last second holds their speech. Gnani sends a
+    // sentence only after ~0.3 s of silence plus ~0.5-1 s of processing: by then the last second is mostly silence, and
+    // a real interruption ("…but the pain came back after lunch") was dropped as background while the agent talked on.
+    const window = this.speechProvider === "gnani" ? 2000 : 1000;
+    if (this.vad.isCalibrated() && this.vad.recentSpeechMs(window) < CONFIG.vad.minSpeechForBargeInMs) {
       console.info(JSON.stringify({ service: "telephony", event: "barge_in_ignored_background", callSid: this.callSid, characterCount: text.length }));
       return "ignore";
     }

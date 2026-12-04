@@ -671,6 +671,33 @@ describe("TelephonyStreamHandler — selective interruption (fillers, Hindi, bac
     expect(sentEventTypes(mockWs)).not.toContain("clear");
   });
 
+  it("Gnani: words that arrive ~1 s after the caller stopped still interrupt (its text comes only after silence)", async () => {
+    const run = async (provider: "deepgram" | "gnani") => {
+      replyThatNeverEnds();
+      const mockWs = makeMockWs();
+      const { TelephonyStreamHandler } = await import("../../lib/telephony/stream-handler");
+      const handler = new TelephonyStreamHandler({ ws: mockWs, callSid: `t-${provider}`, clientId: "test-client", callerNumber: "+15551234567" });
+      await new Promise((r) => setTimeout(r, 5));
+      const onMessage = mockWs.listeners["message"][0];
+      onMessage(Buffer.from(JSON.stringify({ event: "start", start: { streamSid: "stream-1" } })));
+      await new Promise((r) => setTimeout(r, 5));
+      (handler as any).speechProvider = provider;
+
+      feedFrames(onMessage, makeVoicedMulawFrame(), 40); // the caller's voice level is learned
+      feedFrames(onMessage, Buffer.alloc(160, 0xff), 15);
+      capturedOnTranscript!("I took the tablets this morning", true);
+      await new Promise((r) => setTimeout(r, 10));
+      // The caller carries on over the agent (shorter than an energy barge-in), then stops; the text comes 1.2 s later.
+      feedFrames(onMessage, makeVoicedMulawFrame(), 30);
+      feedFrames(onMessage, Buffer.alloc(160, 0xff), 60);
+      capturedOnTranscript!("but the pain came back after lunch", true);
+      return sentEventTypes(mockWs).includes("clear");
+    };
+    expect(await run("gnani")).toBe(true);
+    // Deepgram's words come while the caller talks: words with no speech in the last second are still background.
+    expect(await run("deepgram")).toBe(false);
+  });
+
   it("drops a turn with no near-field caller speech behind it (background talker), once the caller's level is known", async () => {
     handleTurnMock.mockImplementation(async (_input: any, opts: any) => {
       opts.onReplyChunk("Fine.");

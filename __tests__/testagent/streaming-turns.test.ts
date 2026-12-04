@@ -6,7 +6,8 @@
  *  - clauses stream to TTS one by one as the model produces them;
  *  - a barge-in keeps only what the browser had actually PLAYED of the reply.
  */
-import { describe, it, expect, vi, beforeEach } from "vitest";
+import { describe, it, expect, vi, beforeEach, afterEach } from "vitest";
+import { CONFIG } from "../../lib/config";
 
 vi.mock("../../lib/deepgram/client", () => ({ getDeepgram: vi.fn() }));
 vi.mock("../../lib/db/supabase", () => ({
@@ -201,8 +202,13 @@ describe("drawer: barge-in remembers only what was heard", () => {
     s.emitAudio(audioMs(2000));
     const turnId = sent(ws).find((m: any) => m.type === "reply_audio_chunk").turnId;
 
-    // The caller cut in after 1.5 s: all of clause 1 and a quarter of clause 2.
+    // The caller cut in after 1.5 s: all of clause 1 and a quarter of clause 2. The browser's VAD pauses the agent;
+    // the caller's words confirm it was a real interruption.
     control(ws, { type: "barge_in", turnId, playedMs: 1500 });
+    await settle();
+    expect(s.clear).toHaveBeenCalled();
+    expect(recordInterruptedReplyMock).not.toHaveBeenCalled();
+    onTranscript!("sorry, one more question", false);
     await settle();
 
     expect(recordInterruptedReplyMock).toHaveBeenCalledTimes(1);
@@ -220,7 +226,111 @@ describe("drawer: barge-in remembers only what was heard", () => {
     stream().emitAudio(audioMs(800));
     control(ws, { type: "playback", turnId: "someone-else", playedMs: 800 });
     control(ws, { type: "barge_in" });
+    onTranscript!("wait, one more thing", false);
     await settle();
     expect(recordInterruptedReplyMock).not.toHaveBeenCalled();
+  });
+});
+
+describe("drawer: caller carries on while the agent is still preparing (same rule as calls)", () => {
+  it("drops the half-made reply after sustained speech and answers both halves as one sentence", async () => {
+    let release!: () => void;
+    const hold = new Promise<void>((r) => { release = r; });
+    handleTurnMock.mockImplementationOnce(async (_input: any, o: any) => {
+      await hold; // still thinking when the caller resumes
+      if (o.abortSignal?.aborted) throw Object.assign(new Error("aborted"), { name: "AbortError" });
+      return { reply: "x", trace: { emotion: { current: { label: "neutral" } }, timings: {} } };
+    });
+    streamingTurn(["Got it, the pain came back after lunch."]);
+    // first call uses the Once implementation above; later calls the streaming one
+    const { ws, stream } = await makeHandler();
+    onTranscript!("I took the tablets this morning", true);
+    await settle();
+    expect(handleTurnMock).toHaveBeenCalledTimes(1);
+
+    // 800 ms of loud speech (100 ms browser chunks) while the reply is still being prepared
+    const loud = Buffer.alloc(3200);
+    for (let i = 0; i < 1600; i++) loud.writeInt16LE(i % 2 ? 6000 : -6000, i * 2);
+    for (let i = 0; i < 8; i++) ws.listeners.message[0](loud, true);
+    expect(handleTurnMock.mock.calls[0][1].abortSignal.aborted).toBe(true);
+    release();
+    await settle();
+
+    onTranscript!("but the pain came back after lunch", true);
+    await settle();
+    expect(handleTurnMock).toHaveBeenCalledTimes(2);
+    expect(handleTurnMock.mock.calls[1][0].transcript).toBe("I took the tablets this morning but the pain came back after lunch");
+    expect(stream().sendText).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe("drawer: a barge-in is confirmed by the caller's words before the reply is dropped", () => {
+  const original = CONFIG.vad.bargeInConfirmMs;
+  beforeEach(() => { (CONFIG.vad as { bargeInConfirmMs: number }).bargeInConfirmMs = 60; });
+  afterEach(() => { (CONFIG.vad as { bargeInConfirmMs: number }).bargeInConfirmMs = original; });
+  const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+  it("the agent's own voice misheard ('ਪਾਈਦੀ।') pauses it, then it carries on from the cut sentence", async () => {
+    streamingTurn(["Dr. Mehta is free tomorrow at 9 am,", "9:40 am or 10 am."], { hold: new Promise(() => {}) });
+    const { ws, stream } = await makeHandler();
+    onTranscript!("which times are free tomorrow", true);
+    await settle();
+    const s = stream();
+    s.emitAudio(audioMs(1000));
+    s.finishSegment();
+    s.emitAudio(audioMs(800));
+    const turnId = sent(ws).find((m: any) => m.type === "reply_audio_chunk").turnId;
+
+    control(ws, { type: "barge_in", turnId, playedMs: 1200 }); // into the second clause
+    await settle();
+    expect(s.clear).toHaveBeenCalledTimes(1);
+    onTranscript!("ਪਾਈਦੀ।", true); // echo, misheard
+    await wait(120);
+
+    expect(handleTurnMock).toHaveBeenCalledTimes(1); // the echo is not a new turn
+    expect(recordInterruptedReplyMock).not.toHaveBeenCalled();
+    // Said again from the start of the clause that was cut.
+    expect(s.sendText.mock.calls.map((c: any[]) => c[0])).toEqual(["Dr. Mehta is free tomorrow at 9 am,", "9:40 am or 10 am.", "9:40 am or 10 am."]);
+  });
+
+  it("an answer that arrives while paused (after 'let me check the calendar') is spoken once it carries on", async () => {
+    let finishTool!: () => void;
+    const tool = new Promise<void>((r) => { finishTool = r; });
+    handleTurnMock.mockImplementation(async (_input: any, o: any) => {
+      o.onReplyChunk("One moment, let me check the calendar.");
+      await tool;
+      o.onReplyChunk("He is free at 9 am and 10 am.");
+      return { reply: "x", trace: { emotion: { current: { label: "neutral" } }, timings: {} } };
+    });
+    const { ws, stream } = await makeHandler();
+    onTranscript!("which times are free tomorrow", true);
+    await settle();
+    const s = stream();
+    s.emitAudio(audioMs(1500));
+    s.finishSegment();
+    const turnId = sent(ws).find((m: any) => m.type === "reply_audio_chunk").turnId;
+    control(ws, { type: "barge_in", turnId, playedMs: 1500 }); // echo of the filler
+    finishTool();
+    await settle();
+    expect(s.sendText).toHaveBeenCalledTimes(1); // held while paused
+    await wait(120);
+    expect(s.sendText.mock.calls.map((c: any[]) => c[0])).toEqual(["One moment, let me check the calendar.", "He is free at 9 am and 10 am."]);
+    expect(recordInterruptedReplyMock).not.toHaveBeenCalled();
+  });
+
+  it("real words still interrupt, even just after it carried on", async () => {
+    streamingTurn(["First part.", "Second part is long."], { hold: new Promise(() => {}) });
+    const { ws, stream } = await makeHandler();
+    onTranscript!("tell me", true);
+    await settle();
+    const s = stream();
+    s.emitAudio(audioMs(1000));
+    const turnId = sent(ws).find((m: any) => m.type === "reply_audio_chunk").turnId;
+    control(ws, { type: "barge_in", turnId, playedMs: 500 });
+    await wait(120); // nothing said: carries on
+    s.emitAudio(audioMs(500));
+    onTranscript!("रुको", false); // a stop word on its own
+    await settle();
+    expect(handleTurnMock.mock.calls[0][1].abortSignal.aborted).toBe(true);
   });
 });
