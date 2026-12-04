@@ -54,7 +54,9 @@ export function describeAge(ts: number | null, now = Date.now()): string {
 
 function painLine(pain: PainReport): string {
   const where = pain.location ? ` in the ${pain.location.replace(/^(the|my)\s+/i, "")}` : "";
-  const score = pain.score != null ? `, about ${pain.score}/10` : "";
+  // The old score is deliberately left out: the model repeated it as if the patient had just said it ("your pain of
+  // eight out of ten") when they never gave a number on this call.
+  const score = "";
   const detail = pain.description ? ` ("${pain.description}")` : "";
   return `pain${where}${score}${detail}`;
 }
@@ -69,7 +71,8 @@ export function formatCarePlan(input: CarePlanInput, now = Date.now()): string {
     if (last.pain?.present) {
       out.push(
         `- The patient reported ${painLine(last.pain)}. START this call by asking, in your own words and ONE short question, how that pain is now — better, the same or worse. ` +
-          "Do this before anything else unless they raise something urgent. Ask it only once per call; if the STM shows you already asked, don't repeat it.",
+          "Do this before anything else unless they raise something urgent. Ask it only once per call; if the STM shows you already asked, don't repeat it. " +
+          "Never state a pain number the patient hasn't said on THIS call.",
       );
     }
     for (const c of last.concerns.slice(0, 3)) out.push(`- Concern flagged then: ${c}`);

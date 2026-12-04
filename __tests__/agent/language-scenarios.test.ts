@@ -58,7 +58,7 @@ describe.each(LANGUAGE_SCENARIOS)("scripted call — $label", (sc) => {
       language: sc.language,
       carePlanContext: carePlan,
     });
-    expect(system).toContain("pain in the knee, about 6/10");
+    expect(system).toContain("pain in the knee");
     expect(system).toContain("record_medication_adherence");
     expect(user).toContain(`USER: ${sc.painAnswer}`);
   });

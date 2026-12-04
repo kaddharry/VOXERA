@@ -27,3 +27,12 @@ describe("looksLikeTransliteratedEnglish", () => {
     expect(looksLikeTransliteratedEnglish("मैं डॉक्टर से अपॉइंटमेंट लेना चाहता हूँ")).toBe(false);
   });
 });
+
+describe("complaints about a language are not requests for it", () => {
+  it("'Punjabi doesn't suit me, why are you replying in Punjabi' does not switch to Punjabi", () => {
+    expect(detectLanguageRequest("अभी मैंने बोला पंजाबी मुझे suit नहीं करती, तो फिर पंजाबी में क्या जवाब दे रही है")).toBeNull();
+  });
+  it("a plain request still works", () => {
+    expect(detectLanguageRequest("can you speak Hindi please")).toBe("hindi");
+  });
+});

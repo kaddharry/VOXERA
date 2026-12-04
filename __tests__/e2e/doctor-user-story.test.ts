@@ -100,7 +100,7 @@ describe("user story: from admin setup to the next call", () => {
 
     // 4 ── The next call's prompt: ask about that pain first, and about the medicine.
     const plan = await buildCarePlanContext(db, { clientId: OWNER, patientId: "pt1" });
-    expect(plan).toContain("pain in the lower back, about 6/10");
+    expect(plan).toContain("pain in the lower back");
     expect(plan).toMatch(/START this call by asking/);
     expect(plan).toContain(`Metformin 500 mg, twice a day after food — not asked yet [id=${medId}]`);
 
@@ -175,7 +175,7 @@ describe("user story: from admin setup to the next call", () => {
     await applyCallMedicationReports(db, { clientId: OWNER, patientId: "pt1", sessionId: "tel-9", reports: parsed.medicationReports });
     db.tables.call_logs.push({ id: "c9", clientId: OWNER, patientId: "pt1", startedAt: Date.now() - 86_400_000, endedAt: Date.now() - 86_400_000, summary: parsed });
     const plan = await buildCarePlanContext(db, { clientId: OWNER, patientId: "pt1" });
-    expect(plan).toContain("pain in the chest, about 3/10");
+    expect(plan).toContain("pain in the chest");
     expect(plan).toContain("last reported: partial");
     expect(generateCallSummary).toBeTypeOf("function");
   });
