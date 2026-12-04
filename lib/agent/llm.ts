@@ -227,6 +227,32 @@ export function toolFillerPhrase(toolName: string, callerText: string): string {
   return booking ? "Sure, one moment while I book that for you." : "One moment, let me check the calendar.";
 }
 
+/** "I have openings with Dr. X on Sat 5 Dec at 9:00 am, 9:20 am or 10:20 am. Which time works for you?" — or null when the
+ * model should write the reply (caller named a time, not English, error result). */
+export function slotOfferFromResult(resultStr: string, userBlock: string): string | null {
+  const callerLine = (userBlock.match(/USER:\s*([\s\S]*)$/)?.[1] ?? userBlock).slice(-400);
+  if (/[^\u0000-\u024F\u2000-\u206F]/.test(callerLine)) return null; // not Latin script
+  const lang = /CALLER LANGUAGE THIS TURN:\s*([A-Za-z]+)/.exec(userBlock)?.[1];
+  if (lang && lang !== "English") return null;
+  // A named time ("ten twenty am", "at 5", "10:30") means book it: that is the model's job.
+  if (/\d|o'?clock|\b(am|pm|noon|midnight)\b|\b(one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve)\b/i.test(callerLine)) return null;
+  let data: { error?: string; provider?: string; slots?: Array<{ label?: string }>; alreadyBookedForThisPatient?: unknown[] };
+  try { data = JSON.parse(resultStr); } catch { return null; }
+  if (data.error || data.alreadyBookedForThisPatient?.length || !Array.isArray(data.slots)) return null;
+  const who = data.provider ? ` with ${data.provider}` : "";
+  if (data.slots.length === 0) return `There are no open times that day${who}. Would another day work for you?`;
+  // "Sat, 5 Dec, 10:20 am": keep the day once, then only the times.
+  const parts = data.slots.map((sl) => String(sl.label ?? "")).filter(Boolean).slice(0, 3).map((l) => {
+    const i = l.lastIndexOf(", ");
+    return i > 0 ? { day: l.slice(0, i), time: l.slice(i + 2) } : { day: "", time: l };
+  });
+  if (parts.length === 0) return null;
+  const day = parts[0].day;
+  const times = parts.map((p) => p.time);
+  const list = times.length > 1 ? `${times.slice(0, -1).join(", ")} or ${times[times.length - 1]}` : times[0];
+  return `I have openings${who}${day ? ` on ${day}` : ""} at ${list}. Which time works for you?`;
+}
+
 export async function generateReply(args: {
   system: string;
   user: string;
@@ -390,7 +416,11 @@ export async function generateReply(args: {
   const stmStart = args.user.indexOf("=== STM");
   const stmEnd = args.user.indexOf("=== CURRENT TURN");
   const recentTurns = stmStart >= 0 ? args.user.slice(stmStart, stmEnd > stmStart ? stmEnd : undefined) : "";
-  const conversation = `${recentTurns}\n${lastUserLine}`;
+  // Only the agent's LAST line counts (not every recent turn): after a booking the whole earlier conversation still
+  // mentions the appointment, so "Is the cooking done?" ran on the big model with ~4.5k-token prompts and took 13 s
+  // (Groq allows 8k tokens a minute for it, so a few of these in a row hit the rate limit and the key rotation).
+  const lastAgentLine = [...recentTurns.matchAll(/^AGENT[^:\n]*:\s*(.*)$/gim)].pop()?.[1] ?? "";
+  const conversation = `${lastAgentLine}\n${lastUserLine}`;
   const bookingTurn = toolAgentCfg && BOOKING_HINT.test(conversation);
   const needStrong = !args.fastModel && (turnIsIndic || callIsIndic || explicitIndicSetting || bookingTurn);
   // Send tools only when the conversation is about booking: fewer tokens, and a chatty reply is never held up by tool rounds.
@@ -604,6 +634,15 @@ export async function generateReply(args: {
               }
 
               if (MUTATING_TOOLS.has(name) && /"success"\s*:\s*true/.test(resultStr)) toolsLocked = true;
+              // Availability answered: when the caller hasn't named a time yet, the reply is just "here are the open
+              // times", so say it from the result now. The second model round on the big model cost 5-20 s.
+              if (!confirmedText && name === "check_appointment_availability") {
+                const offer = slotOfferFromResult(resultStr, args.user);
+                if (offer && !args.abortSignal?.aborted) {
+                  if (streaming) emitClauseOnce(offer);
+                  confirmedText = offer;
+                }
+              }
               messages.push({
                 role: "tool",
                 tool_call_id: toolCall.id,
