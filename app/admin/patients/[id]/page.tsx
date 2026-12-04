@@ -19,8 +19,11 @@ import {
   AlertTriangle,
   Phone,
   Brain,
+  Eye,
+  Download,
 } from "lucide-react";
 import { GlassCard } from "@/app/_components/GlassCard";
+import { Dialog } from "../../../../components/admin/Dialog";
 import { FollowUpSchedulesPanel } from "../../../../components/admin/FollowUpSchedules";
 import { RiskBadge, riskColor } from "../../../../components/admin/patients/RiskBadge";
 import { EditRiskDialog } from "../../../../components/admin/patients/EditRiskDialog";
@@ -116,6 +119,7 @@ export default function PatientProfilePage() {
 
   const [patient, setPatient] = useState<Patient | null>(null);
   const [documents, setDocuments] = useState<PatientDocument[] | null>(null);
+  const [openDocument, setOpenDocument] = useState<PatientDocument | null>(null);
   const [tasks, setTasks] = useState<FollowUpTask[] | null>(null);
   const [calls, setCalls] = useState<PatientCall[] | null>(null);
   const [alerts, setAlerts] = useState<Alert[] | null>(null);
@@ -422,6 +426,8 @@ export default function PatientProfilePage() {
         </GlassCard>
       )}
 
+      <DocumentViewer document={openDocument} onClose={() => setOpenDocument(null)} />
+
       {tab === "documents" && (
         <GlassCard className="p-5">
           {documents === null ? (
@@ -431,17 +437,36 @@ export default function PatientProfilePage() {
           ) : (
             <div className="flex flex-col gap-2">
               {documents.map((doc) => (
-                <div key={doc.id} className="flex items-start justify-between gap-3 p-3.5 rounded-lg bg-black/30 border border-[var(--color-border-subtle)]">
-                  <div className="min-w-0">
+                <div key={doc.id} className="flex items-start justify-between gap-3 p-3.5 rounded-lg bg-black/30 border border-[var(--color-border-subtle)] transition-colors hover:border-[var(--color-border-active)]">
+                  <button
+                    type="button"
+                    onClick={() => setOpenDocument(doc)}
+                    className="min-w-0 flex-1 text-left rounded-md focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[var(--color-accent-violet)]/60"
+                    aria-label={`Open ${doc.filename}`}
+                  >
                     <div className="text-[14.5px] font-semibold text-[var(--color-text-primary)] flex items-center gap-1.5">
-                      <FileText className="w-3.5 h-3.5 flex-none" /> {doc.filename}
+                      <FileText className="w-3.5 h-3.5 flex-none" /> <span className="truncate">{doc.filename}</span>
                     </div>
                     <div className="text-[13px] text-[var(--color-text-muted)] mt-0.5">{new Date(doc.createdAt).toLocaleDateString()}</div>
-                    <p className="text-[13.5px] text-[var(--color-text-secondary)] mt-1.5 line-clamp-2">{doc.extractedText.slice(0, 200)}</p>
-                  </div>
-                  <button onClick={() => deleteDocument(doc.id)} className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:text-red-400 hover:bg-red-500/10 transition-colors flex-none">
-                    <Trash2 className="w-3.5 h-3.5" />
+                    <p className="text-[13.5px] text-[var(--color-text-secondary)] mt-1.5 line-clamp-2 break-words">{doc.extractedText.slice(0, 200)}</p>
                   </button>
+                  <div className="flex flex-none items-center gap-1">
+                    <button
+                      type="button"
+                      onClick={() => setOpenDocument(doc)}
+                      className="flex items-center gap-1.5 rounded-lg border border-[var(--color-border-subtle)] px-2.5 py-1.5 text-[12.5px] font-semibold text-[var(--color-text-secondary)] transition-colors hover:border-[var(--color-border-active)] hover:text-[var(--color-text-primary)]"
+                    >
+                      <Eye className="w-3.5 h-3.5" /> Open
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => deleteDocument(doc.id)}
+                      aria-label={`Delete ${doc.filename}`}
+                      className="p-1.5 rounded-lg text-[var(--color-text-muted)] hover:text-red-400 hover:bg-red-500/10 transition-colors"
+                    >
+                      <Trash2 className="w-3.5 h-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>
@@ -492,7 +517,7 @@ export default function PatientProfilePage() {
                   <div key={day}>
                     <h3 className="text-[13px] font-mono uppercase tracking-widest text-[var(--color-text-muted)] mb-2.5">{day}</h3>
                     <div className="flex flex-col gap-2">
-                      {events.map((event) => <TimelineRow key={`${event.kind}-${event.id}`} event={event} />)}
+                      {events.map((event) => <TimelineRow key={`${event.kind}-${event.id}`} event={event} onOpenDocument={setOpenDocument} />)}
                     </div>
                   </div>
                 ))}
@@ -625,7 +650,7 @@ function groupEventsByDay(events: TimelineEvent[]): Array<[string, TimelineEvent
   return Array.from(groups.entries()).sort(([, a], [, b]) => b[0]!.timestamp - a[0]!.timestamp);
 }
 
-function TimelineRow({ event }: { event: TimelineEvent }) {
+function TimelineRow({ event, onOpenDocument }: { event: TimelineEvent; onOpenDocument: (doc: PatientDocument) => void }) {
   if (event.kind === "call") {
     const c = event.call;
     return (
@@ -677,8 +702,41 @@ function TimelineRow({ event }: { event: TimelineEvent }) {
         <FileText className="w-3.5 h-3.5 text-[var(--color-text-muted)]" />
         {new Date(d.createdAt).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })} · Document added
       </span>
-      <p className="text-[14px] text-[var(--color-text-primary)] mt-1">{d.filename}</p>
+      <button type="button" onClick={() => onOpenDocument(d)} className="mt-1 text-left text-[14px] text-[var(--color-accent-violet)] hover:underline break-words">{d.filename}</button>
     </div>
+  );
+}
+
+/** Full-text viewer for a patient document. Only the extracted text is
+ * stored (patient_documents.extractedText), so that is what opens here,
+ * with its line breaks kept, plus a download of the same text. */
+function DocumentViewer({ document: doc, onClose }: { document: PatientDocument | null; onClose: () => void }) {
+  if (!doc) return null;
+  const download = () => {
+    const name = /\.(txt|md|markdown)$/i.test(doc.filename) ? doc.filename : `${doc.filename.replace(/\.[^.]+$/, "") || "document"}.txt`;
+    const url = URL.createObjectURL(new Blob([doc.extractedText], { type: "text/plain;charset=utf-8" }));
+    const link = window.document.createElement("a");
+    link.href = url;
+    link.download = name;
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(url), 0);
+  };
+  return (
+    <Dialog
+      open
+      onClose={onClose}
+      size="lg"
+      title={doc.filename}
+      subtitle={`Added ${new Date(doc.createdAt).toLocaleString()} · ${doc.extractedText.length.toLocaleString()} characters${/\.pdf$/i.test(doc.filename) ? " · text extracted from the PDF" : ""}`}
+      footer={
+        <>
+          <button type="button" onClick={onClose} className="rounded-lg border border-[var(--color-border-subtle)] px-4 py-2 text-[13px] font-semibold text-[var(--color-text-secondary)] hover:text-[var(--color-text-primary)]">Close</button>
+          <button type="button" onClick={download} className="flex items-center justify-center gap-1.5 rounded-lg bg-[var(--color-accent-violet)] px-4 py-2 text-[13px] font-semibold text-white"><Download className="w-3.5 h-3.5" /> Download</button>
+        </>
+      }
+    >
+      <pre className="whitespace-pre-wrap break-words font-body text-[13.5px] leading-relaxed text-[var(--color-text-secondary)]">{doc.extractedText}</pre>
+    </Dialog>
   );
 }
 
