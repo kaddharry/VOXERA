@@ -16,7 +16,7 @@ export function CustomToolPicker({ enabledTools, onChange }: { enabledTools: str
     return () => { current = false; };
   }, []);
 
-  return <section className="rounded-xl border border-[var(--color-border-subtle)] p-4">
+  return <section className="min-w-0 rounded-xl border border-[var(--color-border-subtle)] p-3">
     <div className="flex items-center gap-2"><span className="flex size-7 items-center justify-center rounded-lg bg-violet-400/10 text-violet-300"><Code2 className="size-3.5" /></span><h3 className="text-[13px] font-bold text-[var(--color-text-primary)]">Saved custom tools</h3><span className="rounded-full bg-[var(--color-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--color-text-muted)]">{tools.length}</span></div>
     <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">Reusable HTTP actions from Tools. Select an action to give this agent access; open it to inspect its endpoint and input fields.</p>
     {loading ? <p className="mt-3 flex items-center gap-2 text-xs text-[var(--color-text-muted)]"><Loader2 className="size-3 animate-spin" />Loading saved tools…</p> : tools.length ? <div className="mt-3 divide-y divide-[var(--color-border-subtle)] overflow-hidden rounded-lg border border-[var(--color-border-subtle)]">

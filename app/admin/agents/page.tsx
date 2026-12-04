@@ -506,7 +506,7 @@ export default function AgentBuilderPage() {
                 )}
 
                 {tab === "tools" && (
-                  <div className="space-y-3">
+                  <div className="min-w-0 space-y-3">
                     <BuiltInToolsPicker enabledTools={draft.enabledTools} onChange={(enabledTools) => setDraft((current) => ({ ...current, enabledTools }))} />
                     <PrebuiltIntegrationsPicker enabledTools={draft.enabledTools} onChange={(enabledTools) => setDraft((current) => ({ ...current, enabledTools }))} />
                     <MCPToolsPanel enabledTools={draft.enabledTools} onChange={(enabledTools) => setDraft((current) => ({ ...current, enabledTools }))} />

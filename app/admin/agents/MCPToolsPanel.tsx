@@ -85,21 +85,21 @@ export function MCPToolsPanel({ enabledTools, onChange, initialName = "", select
     finally { setBusy(false); }
   };
 
-  return <section className="flex flex-col gap-3 rounded-xl border border-[var(--color-border-subtle)] p-4">
+  return <section className="flex min-w-0 flex-col gap-3 rounded-xl border border-[var(--color-border-subtle)] p-3">
     <div>
       <h3 className="text-[13px] font-bold text-[var(--color-text-primary)]">Model Context Protocol (MCP)</h3>
       <p className="text-[11.5px] text-[var(--color-text-muted)] mt-1">Connect an HTTPS MCP server, discover its tool schemas, then allow only the actions this agent should use. Credentials stay server-side and are encrypted at rest.</p>
     </div>
     <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Connection name" maxLength={80} className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 py-2 text-[12.5px] text-[var(--color-text-primary)]" />
-      <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="https://example.com/mcp" maxLength={500} className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 py-2 text-[12.5px] text-[var(--color-text-primary)]" />
+      <input value={name} onChange={(e) => setName(e.target.value)} placeholder="Connection name" maxLength={80} className="min-w-0 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 py-2 text-[12.5px] text-[var(--color-text-primary)]" />
+      <input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} placeholder="https://example.com/mcp" maxLength={500} className="min-w-0 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 py-2 text-[12.5px] text-[var(--color-text-primary)]" />
       <div className="flex gap-2">
         <select value={tokenHeader} onChange={(e) => setTokenHeader(e.target.value)} className="rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-2 text-[11px] text-[var(--color-text-primary)]"><option value="authorization">Bearer</option><option value="x-api-key">x-api-key</option><option value="x-auth-token">x-auth-token</option></select>
         <input value={token} onChange={(e) => setToken(e.target.value)} type="password" placeholder="Token (optional)" maxLength={2000} className="min-w-0 flex-1 rounded-lg border border-[var(--color-border-subtle)] bg-[var(--color-bg-surface)] px-3 py-2 text-[12.5px] text-[var(--color-text-primary)]" />
       </div>
       <button type="button" disabled={busy || !name.trim() || !endpoint.trim()} onClick={add} className="flex items-center justify-center gap-2 rounded-lg bg-[var(--color-accent-violet)] px-3 py-2 text-[12.5px] font-semibold text-white disabled:opacity-50">{busy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Plus className="h-3.5 w-3.5" />} Connect and discover</button>
     </div>
-    {connections.map((connection) => <div key={connection.id} className="rounded-lg border border-[var(--color-border-subtle)] p-3">
+    {connections.map((connection) => <div key={connection.id} className="min-w-0 rounded-lg border border-[var(--color-border-subtle)] p-3">
       <div className="flex items-center gap-2">
         <ConnectionLogo name={connection.name} />
         <div className="min-w-0 flex-1"><div className="truncate text-[12.5px] font-semibold text-[var(--color-text-primary)]">{connection.name}</div><div className="truncate text-[10.5px] text-[var(--color-text-muted)]">{connection.endpoint} · {connection.tools.length} tools {connection.hasToken ? "· credential saved" : ""}</div></div>
@@ -113,7 +113,7 @@ export function MCPToolsPanel({ enabledTools, onChange, initialName = "", select
         return <div key={tool.id} className="mt-2 rounded-md bg-[var(--color-bg-surface)] p-2.5">
           <div className="flex items-start gap-2">
             {selectable && <input aria-label={`Enable ${tool.name}`} type="checkbox" checked={selected} disabled={connection.status !== "active"} onChange={() => onChange(selected ? enabledTools.filter((id) => id !== tool.id) : [...enabledTools, tool.id])} className="mt-1 accent-violet-500" />}
-            <button type="button" onClick={() => setExpandedTool(isOpen ? null : key)} aria-expanded={isOpen} className="min-w-0 flex-1 text-left"><span className="block text-[11.5px] font-semibold text-[var(--color-text-primary)]">{tool.name}</span><span className="block text-[10.5px] text-[var(--color-text-muted)]">{tool.description || "No description provided."}</span></button>
+            <button type="button" onClick={() => setExpandedTool(isOpen ? null : key)} aria-expanded={isOpen} className="min-w-0 flex-1 text-left"><span className="block break-words text-[11.5px] font-semibold text-[var(--color-text-primary)]">{tool.name}</span><span className="block line-clamp-2 break-words text-[10.5px] text-[var(--color-text-muted)]">{tool.description || "No description provided."}</span></button>
             <button type="button" onClick={() => setExpandedTool(isOpen ? null : key)} aria-label={`${isOpen ? "Hide" : "Show"} details for ${tool.name}`} aria-expanded={isOpen} className="rounded p-1 text-[var(--color-text-muted)]">{isOpen ? <ChevronUp className="size-3.5" /> : <ChevronDown className="size-3.5" />}</button>
           </div>
           {isOpen && <div className="mt-2 border-t border-[var(--color-border-subtle)] pt-2"><p className="text-[10.5px] text-[var(--color-text-secondary)]">{tool.description || "This action is provided by the connected MCP server."}</p><div className="mt-1.5 text-[9px] font-bold uppercase tracking-wider text-[var(--color-text-muted)]">Input schema</div><pre className="mt-1 max-h-40 overflow-auto whitespace-pre-wrap break-words rounded bg-[var(--color-bg-base)] p-2 text-[9.5px] text-[var(--color-text-secondary)]">{JSON.stringify(tool.inputSchema ?? {}, null, 2)}</pre></div>}

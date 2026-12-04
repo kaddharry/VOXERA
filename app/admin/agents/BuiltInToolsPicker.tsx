@@ -23,7 +23,7 @@ export function BuiltInToolsPicker({ enabledTools, onChange }: { enabledTools: s
 
   const toggle = (id: string) => onChange(enabledTools.includes(id) ? enabledTools.filter((item) => item !== id) : [...enabledTools, id]);
 
-  return <section className="rounded-xl border border-[var(--color-border-subtle)] p-4">
+  return <section className="min-w-0 rounded-xl border border-[var(--color-border-subtle)] p-3">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div>
         <div className="flex items-center gap-2"><span className="flex size-7 items-center justify-center rounded-lg bg-cyan-400/10 text-cyan-300"><Wrench className="size-3.5" /></span><h3 className="text-[13px] font-bold text-[var(--color-text-primary)]">Voxera built-in tools</h3><span className="rounded-full bg-[var(--color-bg-surface)] px-2 py-0.5 text-[10px] text-[var(--color-text-muted)]">{tools.length}</span></div>
