@@ -128,3 +128,23 @@ describe("which model a turn uses", () => {
     expect(modelsUsed()).toEqual([FAST]);
   });
 });
+
+describe("a finished booking no longer drags later chat onto the big model", () => {
+  beforeEach(() => {
+    mockCreate.mockReset();
+    mockCreate.mockImplementation(() => Promise.resolve(stream("Okay. ")));
+    process.env.GROQ_API_KEYS = "gsk_a,gsk_b";
+    delete process.env.GROQ_API_KEYS_2; delete process.env.ZENMUX_API_KEY; delete process.env.GNANI_LLM_API_KEY;
+    __resetKeyRotatorRegistryForTests();
+  });
+  afterEach(() => { process.env = { ...ORIGINAL_ENV }; });
+
+  it("small talk after an earlier booking uses the FAST model", async () => {
+    await generateReply({
+      system: "sys",
+      user: "=== STM (recent turns) ===\nUSER: Book me with Dr. Mehta tomorrow\nAGENT: You're booked with Dr. Mehta on Saturday at 10:20 am.\nUSER: thanks\nAGENT: Anything else I can help with?\n\n=== CURRENT TURN ===\nUSER: Is the cooking done?",
+      clientId: "c1", onClause: () => {}, enabledTools: TOOLS, language: "auto",
+    });
+    expect(modelsUsed()).toEqual([FAST]);
+  });
+});
