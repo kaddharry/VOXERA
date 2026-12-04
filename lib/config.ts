@@ -83,8 +83,8 @@ export const CONFIG = {
     // New speech during the hold cancels it, and stream-handler.ts still
     // merges a continuation that arrives before the reply starts speaking,
     // so a too-early cut costs one discarded LLM call, never a lost word.
-    completeHoldMs: 250,
-    uncertainHoldMs: 650,
+    completeHoldMs: 450,
+    uncertainHoldMs: 900,
     incompleteHoldMs: 1500,
     // Gnani: if its VAD heard the caller start again during the hold but no
     // words follow (a cough, a breath), finish the turn after this long anyway.
