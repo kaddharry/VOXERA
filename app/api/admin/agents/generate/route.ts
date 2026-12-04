@@ -128,11 +128,41 @@ function toolUsageGuidance(enabledTools: string[]): string {
 }
 
 function extractJson(raw: string): string {
-  const trimmed = raw.trim();
+  // Drop reasoning the model leaked, including an unclosed <think> block.
+  const trimmed = raw.replace(/<think>[\s\S]*?(<\/think>|$)/gi, "").trim();
   // Strip a ```json ... ``` or ``` ... ``` fence if the model added one
   // despite being told not to — cheap models don't always comply.
-  const fenced = trimmed.match(/^```(?:json)?\s*([\s\S]*?)\s*```$/i);
-  return fenced ? fenced[1] : trimmed;
+  const fenced = trimmed.match(/```(?:json)?\s*([\s\S]*?)\s*```/i);
+  const body = fenced ? fenced[1] : trimmed;
+  // Models sometimes add a sentence before or after the object
+  // ("Here is the updated agent: {...}"); keep only the object itself.
+  const start = body.indexOf("{");
+  const end = body.lastIndexOf("}");
+  return start >= 0 && end > start ? body.slice(start, end + 1) : body;
+}
+
+/** Parse the model's JSON draft. Long multi-section prompts often come back
+ * with real line breaks or tabs inside string values, which strict JSON
+ * rejects; escape those and try once more before giving up. */
+function parseDraft(raw: string): unknown {
+  const json = extractJson(raw);
+  try {
+    return JSON.parse(json);
+  } catch {
+    let out = "";
+    let inString = false;
+    let escaped = false;
+    for (const ch of json) {
+      if (inString && !escaped && (ch === "\n" || ch === "\r" || ch === "\t")) {
+        out += ch === "\n" ? "\\n" : ch === "\r" ? "" : "\\t";
+        continue;
+      }
+      if (ch === '"' && !escaped) inString = !inString;
+      escaped = inString && ch === "\\" && !escaped;
+      out += ch;
+    }
+    return JSON.parse(out);
+  }
 }
 
 export async function POST(request: NextRequest) {
@@ -203,7 +233,11 @@ export async function POST(request: NextRequest) {
       // sentences) plus name/description/greeting in the same JSON object
       // routinely exceeded the old budget, truncating mid-field and
       // breaking JSON.parse() in extractJson() below.
-      maxOutputTokens: 1600,
+      // Raised again from 1600: regenerating rewrites the agent's existing
+      // prompt (up to 6000 chars), and the reasoning model spends part of
+      // this budget thinking first, so long prompts were cut off mid-JSON
+      // and failed with "returned something unexpected".
+      maxOutputTokens: 4000,
       useTools: false,
       raw: true,
     });
@@ -217,10 +251,13 @@ export async function POST(request: NextRequest) {
 
     let draft: Partial<GeneratedAgentDraft>;
     try {
-      draft = JSON.parse(extractJson(reply.text));
+      draft = parseDraft(reply.text) as Partial<GeneratedAgentDraft>;
     } catch {
+      console.warn(`[agents/generate] Unparseable draft (truncated=${Boolean((reply as { truncated?: boolean }).truncated)}, ${reply.text.length} chars): ${reply.text.slice(0, 200)}`);
       return NextResponse.json(
-        { error: "The AI builder returned something unexpected — try again, or build it manually." },
+        { error: (reply as { truncated?: boolean }).truncated
+          ? "The AI builder ran out of room for this long prompt — try again, or shorten the current prompt first."
+          : "The AI builder returned something unexpected — try again, or build it manually." },
         { status: 502 }
       );
     }
