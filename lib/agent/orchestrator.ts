@@ -3,6 +3,7 @@ import { CONFIG } from "../config";
 import { buildEmotionContext } from "../emotion/context";
 import { detectTextEmotion, fuseEmotion } from "../emotion/detect";
 import { detectAudioEmotion } from "../emotion/audio-emotion";
+import { detectAudioEmotionWav2Vec2 } from "../emotion/local-audio-detect";
 import { classifyConfidence } from "../emotion/confidence";
 import { classifyEmotionLLM } from "../emotion/llm-emotion";
 import { HF_VAD_MAP } from "../emotion/emotion-label-map";
@@ -323,6 +324,17 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
 
   const wantsDiagnostics = input.diagnostics ?? CONFIG.emotion.diagnosticMode;
 
+  // The trained voice model reads tone far better than the hand-written rule (which called a worried patient
+  // "excited"). Started now so it overlaps the text/embedding work below, then waited for only up to the budget; past
+  // that, or when there is no raw audio (phone calls defer it to keep turn-taking fast), the hand-written rule is used.
+  const trainedVoicePromise: Promise<EmotionSignal | null> =
+    input.rawAudioPcm16k && !opts?.deferDiagnostics
+      ? Promise.race([
+          detectAudioEmotionWav2Vec2(input.rawAudioPcm16k).then((r) => r.signal).catch((): null => null),
+          new Promise<null>((resolve) => setTimeout(() => resolve(null), CONFIG.emotion.liveAudioMlBudgetMs)),
+        ])
+      : Promise.resolve(null);
+
   // ── Issue #14: Acoustic Emotion Analysis ────────────────────────────────
   // detectTextEmotion() now runs Local ONNX as part of its own production
   // routing (Local ONNX > HF > Lexicon — see detect.ts), so its result is
@@ -401,9 +413,11 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
 
   const textEmo = textEmoResult.primary;
   const audioStartedAt = performance.now();
-  const audioEmo = input.acousticFeatures
+  const heuristicAudio = input.acousticFeatures
     ? detectAudioEmotion(input.acousticFeatures, { sensitivityBias: input.sensitivityBias })
     : (input.audioEmotion ?? null);
+  const trainedVoice = await trainedVoicePromise;
+  const audioEmo = trainedVoice ?? heuristicAudio;
   const fused = fuseEmotion(textEmo, audioEmo);
   const emotionLatencyMs = {
     text: Math.round(textEmotionMs),
@@ -480,7 +494,7 @@ export async function handleTurn(input: TurnInput, opts?: HandleTurnOpts): Promi
     ? runDiagnosticEmotion(input.transcript, input.acousticFeatures, {
         stm: sttHistory,
         ltmUser: ltmUserAll,
-      }, { textEmoResult, audioSignal: audioEmo, localOnnxResult: textEmoResult.localOnnx }, input.rawAudioPcm16k)
+      }, { textEmoResult, audioSignal: heuristicAudio, localOnnxResult: textEmoResult.localOnnx }, input.rawAudioPcm16k)
         .then((result) => {
           void logEvent(makeEvent(evBase, "emotion_diagnostic", result as unknown as Record<string, unknown>));
           // Live admin monitoring (components/admin/LiveCallMonitor.tsx) —

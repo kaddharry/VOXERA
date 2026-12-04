@@ -211,11 +211,16 @@ function inferLabelScored(
   if (f.energy > 0.7 && f.pitchVariation < 0.2) scores.anger += 0.2; // Strong signal
 
   // ── Excitement: high energy, high pitch, fast rate, HIGH pitch variation
+  // Thresholds sit above ordinary phone speech: 150-190 wpm is a normal pace for Indian-language and Indian-English
+  // callers, and a pitch near 240 Hz is an ordinary voice, so neither alone is excitement. A worried or unwell patient
+  // who talks fast was being read as excited (live call: 242 Hz, 188 wpm -> "excitement 57%").
   if (f.energy > 0.5) scores.excitement += 0.2;
-  if (f.pitch > 0.5) scores.excitement += 0.15;
-  if (f.rate > 0.5) scores.excitement += 0.15;
+  if (f.pitch > 0.6) scores.excitement += 0.15;
+  if (f.rate > 0.8) scores.excitement += 0.15;
   if (f.pitchVariation > 0.4) scores.excitement += 0.3;
   if (f.energy > 0.4 && f.pitchVariation > 0.5) scores.excitement += 0.2;
+  // Excitement is loud and animated. Without that it is at most a weak guess, so tense-but-quiet speech can't win it.
+  if (f.energy < 0.4) scores.excitement *= 0.4;
 
   // ── Sadness: previously scored independently on low energy OR low pitch OR
   // slow rate OR low variation OR a falling contour — each alone is also
@@ -243,7 +248,7 @@ function inferLabelScored(
 
   // ── Laughter → maps to joy:
   // Very high ZCR + rapid energy modulation + mid-high pitch + moderate-high energy
-  if (f.zcr > 0.3 && f.energyMod > 0.4) scores.joy += 0.3;
+  if (f.zcr > 0.3 && f.energyMod > 0.4 && f.energy > 0.3) scores.joy += 0.3; // noisy line / background talkers also have a high ZCR
   if (f.zcr > 0.35 && f.energy > 0.4 && f.pitch > 0.4) scores.joy += 0.3;
   if (f.energyMod > 0.5 && f.pitchVariation > 0.3 && f.zcr > 0.25) scores.joy += 0.2;
 
@@ -259,7 +264,7 @@ function inferLabelScored(
   // ── Fear: moderate energy, high pitch, pauses, rising contour
   if (f.pauseRatio > 0.2 && f.energy > 0.3 && f.energy < 0.5 && f.pitch > 0.5) scores.fear += 0.35;
   if (f.contour === "rising" && f.pitch > 0.6) scores.fear += 0.2;
-  if (f.rate > 0.6 && f.pitch > 0.6 && f.energy < 0.5) scores.fear += 0.15;
+  if (f.rate > 0.6 && f.pitch > 0.5 && f.energy < 0.5) scores.fear += 0.2; // quick, higher, not loud: the worried pattern
 
   // ── Distress (general): high energy + low pitch (deep groaning/distress sounds)
   if (f.energy > 0.5 && f.pitch < 0.3) scores.distress += 0.3;

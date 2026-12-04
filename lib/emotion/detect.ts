@@ -591,6 +591,11 @@ function fusionValenceBucket(label: EmotionLabel): "positive" | "negative" | "ne
   return "neutral";
 }
 
+/** Extra margin the voice needs to name joy/excitement when the words aren't positive: a tone can't tell good news from nerves. */
+function voiceOnlyPositivePenalty(text: EmotionSignal, audio: EmotionSignal): number {
+  return (audio.label === "joy" || audio.label === "excitement") && fusionValenceBucket(text.label) !== "positive" ? 0.1 : 0;
+}
+
 export function fuseEmotion(
   text: EmotionSignal,
   audio: EmotionSignal | null
@@ -643,7 +648,7 @@ export function fuseEmotion(
   let label: EmotionLabel;
   if (text.label !== "neutral" && text.confidence >= TEXT_LABEL_AUTHORITY_CONFIDENCE) {
     label = text.label;
-  } else if (weightedAudio > weightedText + fusionConfidenceMargin) {
+  } else if (weightedAudio > weightedText + fusionConfidenceMargin + voiceOnlyPositivePenalty(text, audio)) {
     label = audio.label;
   } else {
     // Within margin: prefer text (semantic meaning is generally more reliable)
