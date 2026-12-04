@@ -1,6 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { requireAccess } from "../../../lib/auth/access";
-import { listAlerts } from "../../../lib/db/alerts";
+import { groupDuplicateAlerts, listAlerts } from "../../../lib/db/alerts";
 import { listPatients } from "../../../lib/db/patients";
 import { isTestSession } from "../../../lib/agent/alert-priority";
 
@@ -56,5 +56,12 @@ export async function GET(request: NextRequest) {
     isTest: isTestSession(a.sessionId),
   }));
 
-  return NextResponse.json({ alerts: enriched });
+  // One row per problem: repeats of the same alert for the same patient are
+  // folded in (duplicateCount), real and test calls kept apart. ?raw=1 skips it.
+  if (request.nextUrl.searchParams.get("raw") === "1") return NextResponse.json({ alerts: enriched });
+  const grouped = [
+    ...groupDuplicateAlerts(enriched.filter((a) => !a.isTest)),
+    ...groupDuplicateAlerts(enriched.filter((a) => a.isTest)),
+  ].sort((a, b) => b.createdAt - a.createdAt);
+  return NextResponse.json({ alerts: grouped });
 }

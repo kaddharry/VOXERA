@@ -34,6 +34,8 @@ interface Alert {
   pickedUp: boolean;
   /** From the browser test drawer / Test Agent page — kept out of the real queues. */
   isTest?: boolean;
+  duplicateCount?: number;
+  firstSeenAt?: number;
   createdAt: number;
 }
 
@@ -226,6 +228,14 @@ function AlertRow({ alert, busy, onResolve }: { alert: Alert; busy: boolean; onR
           >
             {alert.priority === "normal" ? "medium" : alert.priority}
           </span>
+          {(alert.duplicateCount ?? 1) > 1 && (
+            <span
+              className="rounded-full border border-[var(--color-border-subtle)] px-2 py-0.5 text-[11px] font-semibold text-[var(--color-text-secondary)]"
+              title={`Flagged ${alert.duplicateCount} times since ${new Date(alert.firstSeenAt ?? alert.createdAt).toLocaleString()}. Resolving clears all of them.`}
+            >
+              ×{alert.duplicateCount}
+            </span>
+          )}
           <span className="text-[12.5px] text-[var(--color-text-muted)]">{new Date(alert.createdAt).toLocaleString()}</span>
         </div>
         <p className="text-[14.5px] text-[var(--color-text-secondary)] mt-1">{alert.reason}</p>

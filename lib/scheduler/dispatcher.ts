@@ -1,6 +1,7 @@
 import { supabase } from "../db/supabase";
 import { placeOutboundCall, isLocalBaseUrl } from "../telephony/outbound";
 import { getPatientById } from "../db/patients";
+import { raiseFollowUpAlert } from "../db/alerts";
 import type { FollowUpStatus } from "../db/follow-up-tasks";
 import { decideNextStep, describeAttemptResult, resolveWithinWindow, type RetryDecisionInput } from "./policy";
 import { CALL_CHECK_AFTER_MS, reconcileStuckCall } from "./stuck-calls";
@@ -144,7 +145,7 @@ async function markNeedsReview(
   call?: { callId: string | null; sessionId: string | null },
 ) {
   await supabase.from("follow_up_tasks").update({ status: "needs_review", lastOutcome: reason, claimedAt: null, claimedBy: null }).eq("id", taskId);
-  await supabase.from("alerts").insert({
+  await raiseFollowUpAlert(supabase, {
     id: `alert_${taskId}_${Date.now()}`,
     clientId,
     patientId,
@@ -153,7 +154,6 @@ async function markNeedsReview(
     sessionId: call?.sessionId ?? null,
     reason,
     priority: "normal",
-    createdAt: Date.now(),
   });
 }
 

@@ -3,7 +3,7 @@ import { LOW_PRIORITY_THRESHOLD } from "../agent/triage";
 import type { PatientRecord } from "./patients";
 import { computeAdherence, listAdherence, listMedications } from "./medications";
 import { listReferrals } from "./referrals";
-import { listAlerts } from "./alerts";
+import { groupDuplicateAlerts, listAlerts } from "./alerts";
 import { listInstructionRequests } from "./instruction-requests";
 
 /**
@@ -197,7 +197,7 @@ export async function getPatientDetailForDoctor(db: SupabaseClient, scope: Docto
     listMedications(db, scope.clientId, patientId),
     listAdherence(db, scope.clientId, patientId, Date.now() - 60 * 86_400_000),
     db.from("appointments").select("*").eq("client_id", scope.clientId).eq("patient_id", patientId).order("starts_at", { ascending: false }).limit(20),
-    listAlerts(db, scope.clientId, "all", patientId),
+    listAlerts(db, scope.clientId, "all", patientId).then(groupDuplicateAlerts),
     listReferrals(db, scope.clientId, { patientId }),
     listInstructionRequests(db, scope.clientId, { status: "all" }),
   ]);
@@ -254,7 +254,7 @@ export async function getDoctorOverview(db: SupabaseClient, scope: DoctorScope, 
     listMyAppointments(db, scope, { from: dayStart.toISOString(), to: weekEnd.toISOString() }),
     listReferrals(db, scope.clientId, { providerId: scope.providerId, direction: "incoming", status: "pending" }),
     listInstructionRequests(db, scope.clientId, { providerId: scope.providerId, status: "pending" }),
-    listAlerts(db, scope.clientId, "open"),
+    listAlerts(db, scope.clientId, "open").then(groupDuplicateAlerts),
     ids.length ? db.from("medications").select('id, "patientId", name, status, dosage, frequency, "timesPerDay", instructions, "startDate", "endDate", "createdAt", "updatedAt", "clientId", "providerId"').eq("clientId", scope.clientId).in("patientId", ids) : Promise.resolve({ data: [] }),
     ids.length ? db.from("medication_adherence").select('id, "patientId", "medicationId", status, "reportedAt", note, source, "sessionId", "clientId"').eq("clientId", scope.clientId).in("patientId", ids).gte("reportedAt", Date.now() - 30 * 86_400_000) : Promise.resolve({ data: [] }),
   ]);
