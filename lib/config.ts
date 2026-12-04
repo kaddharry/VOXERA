@@ -436,6 +436,8 @@ export const CONFIG = {
      * it just stops the diagnostics pass from waiting on it past this point.
      */
     localAudioMlLatencyBudgetMs: 1500,
+    /** How long the live decision waits for the trained voice model (wav2vec2) before using the hand-written voice rule. */
+    liveAudioMlBudgetMs: 1000,
     /** Maximum audio confidence for short utterances (<5s). */
     audioConfidenceCeiling: 0.75,
     /** Maximum audio confidence for long utterances (>8s) with clear patterns. */

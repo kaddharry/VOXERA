@@ -85,7 +85,9 @@ export const LEXICON: Array<{
   { kw: /\b(?:bummed|gutted|such a shame|too bad)\b/ig, label: "disappointment", vad: { v: -0.4, a: -0.1, d: -0.1 }, w: 0.7 },
 
   // ── Fear ───────────────────────────────────────────────────────────────
-  { kw: /\b(?:worried|anxious|nervous|terrified|panic)\b/ig, label: "fear", vad: { v: -0.5, a: 0.5, d: -0.3 }, w: 0.7 },
+  // "a little worried" is mild worry, not fear: leave it to the softer rule below.
+  { kw: /\b(?:(?:a little|a bit|slightly|somewhat|little) (?:worried|anxious|nervous))\b/ig, label: "worry", vad: { v: -0.25, a: 0.2, d: -0.1 }, w: 0.7 },
+  { kw: /(?<!(?:a little|a bit|slightly|somewhat|little) )\b(?:worried|anxious|nervous|terrified|panic)\b/ig, label: "fear", vad: { v: -0.5, a: 0.5, d: -0.3 }, w: 0.7 },
 
   // ── Confusion ──────────────────────────────────────────────────────────
   // BUG-E14: "confus" didn't match "confused" or "confusing" — the two
@@ -125,11 +127,11 @@ export const LEXICON: Array<{
   // "awesome"/"insane"/"unbelievable" are fine standalone since they carry
   // their own sentiment with or without an intensifier in front of them.
   { kw: /\b(?:amazing|incredible|awesome|insane|unbelievable)\b/ig, label: "excitement", vad: { v: 0.8, a: 0.7, d: 0.3 }, w: 0.8 },
-  { kw: /\b(?:got (?:a|an|the|my)|just got|i got|landed|accepted|admitted|selected|hired)\b/ig, label: "excitement", vad: { v: 0.7, a: 0.7, d: 0.4 }, w: 0.9 },
-  { kw: /\b(?:internship|promotion|offer|scholarship|award|prize|dream job|accepted)\b/ig, label: "excitement", vad: { v: 0.8, a: 0.8, d: 0.4 }, w: 0.9 },
+  { kw: /\b(?:(?:just )?got (?:a|an|the|my) (?:job|offer|promotion|internship|scholarship|admission|seat|raise|prize|award|interview call)|(?:i|we) got (?:in|selected|accepted|hired|through)|landed|accepted|admitted|selected|hired)\b/ig, label: "excitement", vad: { v: 0.7, a: 0.7, d: 0.4 }, w: 0.9 },
+  { kw: /\b(?:internship|promotion|job offer|offer letter|scholarship|award|prize|dream job|accepted)\b/ig, label: "excitement", vad: { v: 0.8, a: 0.8, d: 0.4 }, w: 0.9 },
   // BUG-E14: "celebrat" didn't match "celebrating" or "celebration" either.
-  { kw: /\b(?:celebrat\w*|party|woohoo|yay|omg|oh my god|yes yes)\b/ig, label: "excitement", vad: { v: 0.8, a: 0.9, d: 0.3 }, w: 0.9 },
-  { kw: /\b(?:finally|at last|i did it|we did it|made it|nailed it)\b/ig, label: "excitement", vad: { v: 0.7, a: 0.7, d: 0.5 }, w: 0.8 },
+  { kw: /\b(?:celebrat\w*|(?:a|the|birthday|wedding) party|woohoo|yay|omg|oh my god|yes yes)\b/ig, label: "excitement", vad: { v: 0.8, a: 0.9, d: 0.3 }, w: 0.9 },
+  { kw: /\b(?:finally (?:got|did|made|passed|cleared|reached|happened)|at last|i did it|we did it|made it|nailed it)\b/ig, label: "excitement", vad: { v: 0.7, a: 0.7, d: 0.5 }, w: 0.8 },
   { kw: /\b(?:proud|pride|accomplished|achievement|milestone)\b/ig, label: "excitement", vad: { v: 0.7, a: 0.6, d: 0.5 }, w: 0.8 },
 
   // ── Gratitude ──────────────────────────────────────────────────────────
@@ -148,7 +150,7 @@ export const LEXICON: Array<{
 
   // ── Relief ─────────────────────────────────────────────────────────────
   // BUG-E14: "reliev" didn't match "relieved" — only "relieving"/"relieve" could, in theory.
-  { kw: /\b(?:reliev\w*|what a relief|thank god|phew|finally (?:over|done|fixed|resolved)|fixed)\b/ig, label: "joy", vad: { v: 0.6, a: -0.2, d: 0.3 }, w: 0.7 },
+  { kw: /\b(?:reliev\w*|what a relief|thank god|phew|finally (?:over|done|fixed|resolved)|(?:got|is|was|been|all|now) fixed)\b/ig, label: "joy", vad: { v: 0.6, a: -0.2, d: 0.3 }, w: 0.7 },
 
   // ── Clinical trend — declining ────────────────────────────────────────
   // A post-op check-in call's whole purpose is catching a declining
