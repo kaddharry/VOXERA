@@ -11,12 +11,13 @@ export function EditRiskDialog({
   onClose,
   onSaved,
 }: {
-  patient: { id: string; name: string; condition: string | null; riskLevel: RiskLevel; primaryProviderId?: string | null } | null;
+  patient: { id: string; name: string; phone?: string; condition: string | null; riskLevel: RiskLevel; primaryProviderId?: string | null } | null;
   onClose: () => void;
-  onSaved: (patient: { id: string; condition: string | null; riskLevel: RiskLevel; primaryProviderId: string | null }) => void;
+  onSaved: (patient: { id: string; phone: string; condition: string | null; riskLevel: RiskLevel; primaryProviderId: string | null }) => void;
 }) {
   const [doctors, setDoctors] = useState<{ id: string; name: string; specialty: string | null }[]>([]);
   const [primaryProviderId, setPrimaryProviderId] = useState("");
+  const [phone, setPhone] = useState("");
   const [condition, setCondition] = useState("");
   const [riskLevel, setRiskLevel] = useState<RiskLevel>("low");
   const [saving, setSaving] = useState(false);
@@ -27,6 +28,7 @@ export function EditRiskDialog({
   // otherwise leak the previous patient's edits into the next one.
   useEffect(() => {
     if (!patient) return;
+    setPhone(patient.phone ?? "");
     setCondition(patient.condition ?? "");
     setRiskLevel(patient.riskLevel);
     setPrimaryProviderId(patient.primaryProviderId ?? "");
@@ -49,14 +51,21 @@ export function EditRiskDialog({
       const res = await fetch(`/api/admin/patients/${patient.id}`, {
         method: "PATCH",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ condition: condition.trim() || null, riskLevel, primaryProviderId: primaryProviderId || null }),
+        body: JSON.stringify({
+          // Only send the number when it changed, so an untouched old-format
+          // number doesn't block saving the other fields.
+          ...(patient.phone !== undefined && phone.trim() !== patient.phone ? { phone } : {}),
+          condition: condition.trim() || null,
+          riskLevel,
+          primaryProviderId: primaryProviderId || null,
+        }),
       });
       const data = await res.json();
       if (!res.ok) {
         setError(data.error || "Failed to save");
         return;
       }
-      onSaved({ id: patient.id, condition: data.patient.condition, riskLevel: data.patient.riskLevel, primaryProviderId: data.patient.primaryProviderId ?? null });
+      onSaved({ id: patient.id, phone: data.patient.phone, condition: data.patient.condition, riskLevel: data.patient.riskLevel, primaryProviderId: data.patient.primaryProviderId ?? null });
       onClose();
     } catch {
       setError("Failed to save");
@@ -70,7 +79,7 @@ export function EditRiskDialog({
       open={!!patient}
       onClose={onClose}
       title={`Edit ${patient?.name ?? "patient"}`}
-      subtitle="Condition, risk level & primary doctor"
+      subtitle="Phone number, condition, risk level & primary doctor"
       size="sm"
       footer={
         <>
@@ -92,6 +101,24 @@ export function EditRiskDialog({
       }
     >
       <div className="space-y-4">
+        {patient?.phone !== undefined && (
+          <div>
+            <label htmlFor="edit-patient-phone" className="text-[11px] font-mono uppercase tracking-widest text-[var(--color-text-muted)] mb-1.5 block">
+              Phone number
+            </label>
+            <input
+              id="edit-patient-phone"
+              type="tel"
+              inputMode="tel"
+              autoComplete="off"
+              value={phone}
+              onChange={(e) => setPhone(e.target.value)}
+              placeholder="+91 98765 43210"
+              className="w-full bg-[var(--color-bg-surface)] border border-[var(--color-border-subtle)] rounded-lg px-3 py-2 text-[13px] font-mono text-[var(--color-text-primary)] focus:outline-none focus:border-[var(--color-accent-violet)]/50"
+            />
+            <p className="mt-1 text-[11px] text-[var(--color-text-muted)]">The agent calls this number, and recognises the patient when they call from it.</p>
+          </div>
+        )}
         <div>
           <label className="text-[11px] font-mono uppercase tracking-widest text-[var(--color-text-muted)] mb-1.5 block">
             Condition

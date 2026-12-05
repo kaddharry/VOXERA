@@ -263,7 +263,7 @@ export default function PatientProfilePage() {
                 <button
                   onClick={() => setEditOpen(true)}
                   className="rounded-md p-1 text-[var(--color-text-muted)] hover:text-[var(--color-text-primary)] hover:bg-[var(--color-bg-surface)] transition-colors"
-                  aria-label="Edit condition and risk level"
+                  aria-label="Edit phone number, condition and risk level"
                 >
                   <Pencil className="w-3 h-3" />
                 </button>
@@ -570,9 +570,9 @@ export default function PatientProfilePage() {
       </div>
 
       <EditRiskDialog
-        patient={editOpen ? { id: patient.id, name: patient.name, condition: patient.condition, riskLevel: patient.riskLevel, primaryProviderId: patient.primaryProviderId } : null}
+        patient={editOpen ? { id: patient.id, name: patient.name, phone: patient.phone, condition: patient.condition, riskLevel: patient.riskLevel, primaryProviderId: patient.primaryProviderId } : null}
         onClose={() => setEditOpen(false)}
-        onSaved={(updated) => setPatient((prev) => (prev ? { ...prev, condition: updated.condition, riskLevel: updated.riskLevel, primaryProviderId: updated.primaryProviderId } : prev))}
+        onSaved={(updated) => setPatient((prev) => (prev ? { ...prev, phone: updated.phone, condition: updated.condition, riskLevel: updated.riskLevel, primaryProviderId: updated.primaryProviderId } : prev))}
       />
     </div>
   );
