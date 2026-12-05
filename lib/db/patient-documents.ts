@@ -1,3 +1,4 @@
+import { formatSlotLabel } from "../calendar/availability";
 import type { SupabaseClient } from "@supabase/supabase-js";
 import { nanoid } from "nanoid";
 import { getPatientById } from "./patients";
@@ -123,8 +124,8 @@ export async function getPatientCallContext(db: SupabaseClient, patientId: strin
     if (doc.extractedText?.trim()) parts.push(doc.extractedText.trim());
   }
   if (appts && appts.length > 0) {
-    const fmt = (iso: string) =>
-      new Intl.DateTimeFormat("en-IN", { timeZone: "Asia/Kolkata", weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true }).format(new Date(iso));
+    // Full day and month names: the agent repeats these out loud.
+    const fmt = (iso: string) => formatSlotLabel(iso, "Asia/Kolkata");
     parts.push("Upcoming appointments:\n" + appts.map((a: any) => `- ${fmt(a.starts_at)} (${a.visit_type}, ${a.status})`).join("\n"));
   }
   const past = (calls ?? [])

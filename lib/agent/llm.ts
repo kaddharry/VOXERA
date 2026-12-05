@@ -808,8 +808,31 @@ export async function generateReply(args: {
  * with a fabricated ID. Strip anything that looks like it before it can
  * ever reach a caller's ears or the transcript.
  */
+const MONTH_NAMES: Record<string, string> = {
+  jan: "January", feb: "February", mar: "March", apr: "April", jun: "June", jul: "July",
+  aug: "August", sep: "September", sept: "September", oct: "October", nov: "November", dec: "December",
+};
+const WEEKDAY_NAMES: Record<string, string> = {
+  mon: "Monday", tue: "Tuesday", tues: "Tuesday", wed: "Wednesday", thu: "Thursday", thur: "Thursday", thurs: "Thursday",
+  fri: "Friday", sat: "Saturday", sun: "Sunday",
+};
+
+/**
+ * Spells out abbreviated months and weekdays in dates before they are spoken:
+ * a voice reads "6 Dec" as "six deck" and "Sat" as "sat". Only touches an
+ * abbreviation that sits next to a day number ("6 Dec", "Dec 6", "Sat, 6"), so
+ * ordinary words ("I sat down", "mar the wound") are left alone.
+ */
+export function expandSpokenDates(text: string): string {
+  const mon = "(Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sept|Sep|Oct|Nov|Dec)";
+  return text
+    .replace(new RegExp(`\\b(\\d{1,2})(st|nd|rd|th)?\\s+${mon}(?![a-z])`, "gi"), (_m, d, suf, m) => `${d}${suf ?? ""} ${MONTH_NAMES[m.toLowerCase()]}`)
+    .replace(new RegExp(`\\b${mon}\\s+(\\d{1,2})(st|nd|rd|th)?\\b`, "gi"), (_m, m, d, suf) => `${MONTH_NAMES[m.toLowerCase()]} ${d}${suf ?? ""}`)
+    .replace(/\b(Mon|Tues|Tue|Wed|Thurs|Thur|Thu|Fri|Sat|Sun)\b\.?(,?\s+)(?=\d{1,2}\b)/g, (_m, w, sep) => `${WEEKDAY_NAMES[w.toLowerCase()]}${sep}`);
+}
+
 export function sanitizeReply(text: string): string {
-  return humanizeEscalationLanguage(
+  return humanizeEscalationLanguage(expandSpokenDates(
     stripForeignScript(stripReasoningLeak(text))
       .replace(/<tool_call[^>]*>[\s\S]*?<\/tool_call>/gi, "")
       .replace(/<function[^>]*>[\s\S]*?<\/function>/gi, "")
@@ -819,7 +842,7 @@ export function sanitizeReply(text: string): string {
       .replace(/[ \t]{2,}/g, " ")
       .replace(/\n{3,}/g, "\n\n")
       .trim()
-  );
+  ));
 }
 
 /**

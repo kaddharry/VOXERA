@@ -127,10 +127,15 @@ export function dateKeyInZone(d: Date, timezone: string = DEFAULT_CLINIC_TIMEZON
   return new Intl.DateTimeFormat("en-CA", { timeZone: timezone, year: "numeric", month: "2-digit", day: "2-digit" }).format(d);
 }
 
-/** Human "Tue 24 Nov, 11:00 AM" in `timezone` — used in tool results so the
- * model reads back times in the clinic's zone instead of raw UTC. */
+/** Human "Sunday, 6 December, 10:00 am" in `timezone` — used in tool results
+ * so the model reads back times in the clinic's zone instead of raw UTC. Day
+ * and month are written out in full because these labels are spoken: a voice
+ * reads "6 Dec" as "six deck". The ", " before the time is kept on purpose
+ * (slotOfferFromResult splits the day from the time on it). */
 export function formatSlotLabel(iso: string, timezone: string = DEFAULT_CLINIC_TIMEZONE): string {
-  return new Intl.DateTimeFormat("en-IN", {
-    timeZone: timezone, weekday: "short", day: "numeric", month: "short", hour: "numeric", minute: "2-digit", hour12: true,
-  }).format(new Date(iso));
+  const parts = new Intl.DateTimeFormat("en-IN", {
+    timeZone: timezone, weekday: "long", day: "numeric", month: "long", hour: "numeric", minute: "2-digit", hour12: true,
+  }).formatToParts(new Date(iso));
+  const get = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? "";
+  return `${get("weekday")}, ${get("day")} ${get("month")}, ${get("hour")}:${get("minute")} ${get("dayPeriod").toLowerCase()}`;
 }
