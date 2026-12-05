@@ -929,7 +929,7 @@ export default function PatientsPage() {
         patient={editTarget}
         onClose={() => setEditTarget(null)}
         onSaved={(updated) => {
-          setPatients((prev) => prev?.map((p) => (p.id === updated.id ? { ...p, condition: updated.condition, riskLevel: updated.riskLevel, primaryProviderId: updated.primaryProviderId } : p)) ?? prev);
+          setPatients((prev) => prev?.map((p) => (p.id === updated.id ? { ...p, phone: updated.phone, condition: updated.condition, riskLevel: updated.riskLevel, primaryProviderId: updated.primaryProviderId } : p)) ?? prev);
         }}
       />
     </div>
