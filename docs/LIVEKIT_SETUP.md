@@ -52,6 +52,8 @@ Send `"callEngine": null` to follow the global setting again. To flip everything
 
 1. **Create a LiveKit Cloud project** at cloud.livekit.io. From *Settings* copy: the WebSocket URL, an API key + secret, and the **SIP URI** (`sip:xxxx.sip.livekit.cloud`).
 2. **Apply the database migration:** run `sql/migration_v38.sql` in the Supabase SQL editor.
+> **No `lk` CLI?** `npx tsx --env-file=.env.local scripts/livekit_sip_setup.ts +1555... ` creates steps 3 and 4 (trunk + dispatch rule) via the SDK, idempotently, and writes generated SIP credentials to the file in `SIP_CREDS_OUT`.
+
 3. **Create the LiveKit inbound trunk.** Install the `lk` CLI and run `lk cloud auth`, then create `inbound-trunk.json`:
    ```json
    { "trunk": { "name": "voxera-twilio-inbound", "numbers": ["+15551234567"],
