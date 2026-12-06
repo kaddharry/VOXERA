@@ -57,6 +57,13 @@ export async function resolveCallContext(attrs: Record<string, string>, lookups:
   const callerNumber = header.caller || attrs["sip.phoneNumber"] || "unknown";
   let clientId = header.clientId;
   let agentId = header.agentId;
+  let patientId = header.patientId;
+  // A browser/playground participant has no SIP attributes: let a developer pick the VOXERA agent to talk to.
+  const isSip = Object.keys(attrs).some((k) => k.startsWith("sip."));
+  if (!isSip && !clientId) {
+    agentId ??= process.env.LIVEKIT_TEST_AGENT_ID || undefined;
+    patientId ??= process.env.LIVEKIT_TEST_PATIENT_ID || undefined;
+  }
   if (!clientId) {
     const dialed = attrs["sip.trunkPhoneNumber"];
     const row = dialed ? await lookups.byDialedNumber(dialed).catch(() => null) : null;
@@ -70,6 +77,6 @@ export async function resolveCallContext(attrs: Record<string, string>, lookups:
     clientId: clientId || process.env.DEFAULT_CLIENT_ID || "demo",
     callerNumber,
     agentId,
-    patientId: header.patientId,
+    patientId,
   };
 }

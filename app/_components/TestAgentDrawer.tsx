@@ -444,6 +444,10 @@ export function TestAgentDrawer() {
   // mid-call.
   const [micMuted, setMicMuted] = useState(false);
   const [speakerMuted, setSpeakerMuted] = useState(false);
+  // Which calling engine this test call uses: the built-in WebSocket pipeline, or the LiveKit Agents worker.
+  const [engine, setEngine] = useState<"custom" | "livekit">("custom");
+  const lkRoomRef = useRef<{ disconnect: () => unknown; localParticipant: { setMicrophoneEnabled: (on: boolean) => Promise<unknown> } } | null>(null);
+  const lkAudioRef = useRef<HTMLAudioElement[]>([]);
   // Visible proof that TTS audio is arriving incrementally rather than as
   // one buffered blob — counts reply_audio_chunk messages for the
   // in-progress turn, reset at turn_start. Purely a UI confirmation signal;
@@ -591,6 +595,7 @@ export function TestAgentDrawer() {
   // without needing to touch any of that plumbing individually.
   useEffect(() => {
     streamRef.current?.getAudioTracks().forEach((t) => { t.enabled = !micMuted; });
+    void lkRoomRef.current?.localParticipant.setMicrophoneEnabled(!micMuted).catch(() => {});
   }, [micMuted]);
 
   // Zeroing the shared gain node silences output immediately, including
@@ -598,6 +603,7 @@ export function TestAgentDrawer() {
   // automatically — no need to touch each AudioBufferSourceNode individually.
   useEffect(() => {
     if (playbackGainRef.current) playbackGainRef.current.gain.value = speakerMuted ? 0 : 1;
+    lkAudioRef.current.forEach((a) => { a.muted = speakerMuted; });
   }, [speakerMuted]);
 
   // Stops every currently-scheduled/playing reply audio chunk and resets
@@ -649,6 +655,10 @@ export function TestAgentDrawer() {
     micAudioContextRef.current?.close().catch(() => {});
     streamRef.current?.getTracks().forEach((t) => t.stop());
     wsRef.current?.close();
+    void lkRoomRef.current?.disconnect();
+    lkRoomRef.current = null;
+    lkAudioRef.current.forEach((a) => a.remove());
+    lkAudioRef.current = [];
     captureNodeRef.current = null;
     micSourceRef.current = null;
     micAnalyserRef.current = null;
@@ -714,7 +724,66 @@ export function TestAgentDrawer() {
     else setShowJumpToLatest(true);
   }, [turns, interim, error, scrollTranscriptToBottom]);
 
+  // Same test call, but the audio, turn-taking and speech run on LiveKit; replies still come from handleTurn().
+  const startLivekitCall = useCallback(async () => {
+    followTranscriptRef.current = true;
+    setError(null);
+    callStartAtRef.current = Date.now();
+    setStatus("connecting");
+    setTurns([]);
+    setEmotionHistory([]);
+    setSelectedTurnId(null);
+    const selectedAgent = agents.find((a) => a.id === selectedAgentId);
+    setActiveAgentName(selectedAgent?.name ?? null);
+    try {
+      const res = await fetch("/api/livekit/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ agentId: selectedAgentId || undefined, patientId: selectedPatientId || undefined }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (res.status === 401) throw new Error("Sign in to VOXERA to use the LiveKit engine.");
+      if (!res.ok) throw new Error(data.error || "Could not start the LiveKit call.");
+      const { Room, RoomEvent, Track } = await import("livekit-client");
+      const room = new Room();
+      lkRoomRef.current = room;
+      room.on(RoomEvent.TrackSubscribed, (track) => {
+        if (track.kind !== Track.Kind.Audio) return;
+        const el = track.attach() as HTMLAudioElement;
+        el.muted = speakerMuted;
+        document.body.appendChild(el);
+        lkAudioRef.current.push(el);
+      });
+      room.on(RoomEvent.ActiveSpeakersChanged, (speakers) => {
+        setStatus((cur) => (cur === "connecting" || cur === "error" || cur === "idle" ? cur : speakers.some((sp) => !sp.isLocal) ? "speaking" : "listening"));
+      });
+      room.on(RoomEvent.TranscriptionReceived, (segments, participant) => {
+        const role = participant?.isLocal ? "user" : "assistant";
+        setTurns((prev) => {
+          const next = [...prev];
+          for (const seg of segments) {
+            const id = `lk-${seg.id}`;
+            const i = next.findIndex((t) => t.id === id);
+            if (i >= 0) next[i] = { ...next[i], text: seg.text };
+            else next.push({ id, role, text: seg.text, ts: Date.now(), callMs: Date.now() - callStartAtRef.current });
+          }
+          return next;
+        });
+      });
+      room.on(RoomEvent.Disconnected, () => { if (lkRoomRef.current === room) { lkRoomRef.current = null; setStatus("idle"); } });
+      await room.connect(data.url, data.token);
+      await room.localParticipant.setMicrophoneEnabled(!micMuted);
+      setStatus("listening");
+    } catch (e) {
+      setError(e instanceof Error ? e.message : "Could not start the LiveKit call.");
+      setStatus("error");
+      void lkRoomRef.current?.disconnect();
+      lkRoomRef.current = null;
+    }
+  }, [agents, selectedAgentId, selectedPatientId, micMuted, speakerMuted]);
+
   const startCall = useCallback(async () => {
+    if (engine === "livekit") return startLivekitCall();
     followTranscriptRef.current = true;
     setError(null);
     callStartAtRef.current = Date.now();
@@ -998,7 +1067,7 @@ export function TestAgentDrawer() {
       setStatus("error");
       endCall();
     }
-  }, [endCall, startLevelLoop, vad, bargeIn, agents, selectedAgentId, selectedPatientId, sensitivityBias, micMuted]);
+  }, [endCall, startLevelLoop, vad, bargeIn, agents, selectedAgentId, selectedPatientId, sensitivityBias, micMuted, engine, startLivekitCall]);
 
   const isLive = status !== "idle" && status !== "error";
 
@@ -1112,6 +1181,21 @@ export function TestAgentDrawer() {
             always the hardcoded demo agent. Locked once a call starts. */}
         <div className="flex-none border-b border-[var(--console-border)] px-5 py-2 flex items-center gap-2 text-[11px]">
           <span className="font-mono uppercase tracking-widest text-[var(--console-text-dim)] flex-none">Testing:</span>
+          {!isLive && (
+            <div className="flex-none flex rounded-lg border border-[var(--console-border)] overflow-hidden" role="group" aria-label="Calling engine">
+              {(["custom", "livekit"] as const).map((e) => (
+                <button
+                  key={e}
+                  type="button"
+                  onClick={() => setEngine(e)}
+                  aria-pressed={engine === e}
+                  className={`px-2 py-1 text-[11px] font-semibold ${engine === e ? "bg-[var(--console-violet)] text-[#0A0C14]" : "text-[var(--console-text-dim)] hover:text-[var(--console-text)]"}`}
+                >
+                  {e === "custom" ? "Built-in" : "LiveKit"}
+                </button>
+              ))}
+            </div>
+          )}
           {isLive ? (
             <span className="font-semibold text-[var(--console-text)]">
               {activeAgentName ?? "Demo agent"}

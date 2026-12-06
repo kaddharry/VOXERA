@@ -22,6 +22,7 @@ import { TurnMarks } from "../realtime/turn-latency";
 import { resolveCallContext } from "./call-context";
 import { LivekitTurnBridge } from "./turn-bridge";
 import { lastUserText } from "./chat-text";
+import { VoxeraPlaceholderLLM } from "./placeholder-llm";
 
 export const LIVEKIT_AGENT_NAME = process.env.LIVEKIT_AGENT_NAME || "voxera-agent";
 const MIN_ENDPOINTING_MS = Number(process.env.LIVEKIT_MIN_ENDPOINTING_MS) || 400;
@@ -78,6 +79,7 @@ export default defineAgent({
 
     const session = new voice.AgentSession({
       vad: ctx.proc.userData.vad as silero.VAD,
+      llm: new VoxeraPlaceholderLLM(),
       stt: new deepgram.STT({ model: "nova-3", language: "multi" }),
       tts: new deepgram.TTS({ model: resolveVoiceModel(agentInfo?.voice_persona ?? undefined) }),
       turnHandling: {

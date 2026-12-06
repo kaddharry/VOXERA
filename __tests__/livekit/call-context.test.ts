@@ -38,6 +38,16 @@ describe("resolveCallContext", () => {
   });
 });
 
+describe("playground participant (no SIP attributes)", () => {
+  it("uses LIVEKIT_TEST_AGENT_ID, but a SIP call never does", async () => {
+    vi.stubEnv("LIVEKIT_TEST_AGENT_ID", "agent-test");
+    const lookups = { byDialedNumber: vi.fn().mockResolvedValue(null) };
+    expect((await resolveCallContext({}, lookups)).agentId).toBe("agent-test");
+    expect((await resolveCallContext({ "sip.callID": "x" }, lookups)).agentId).toBeUndefined();
+    vi.unstubAllEnvs();
+  });
+});
+
 describe("lastUserText", () => {
   it("returns the latest user message", () => {
     expect(lastUserText({ items: [{ role: "user", textContent: "old" }, { role: "assistant", textContent: "hmm" }, { role: "user", textContent: " latest " }] })).toBe("latest");
