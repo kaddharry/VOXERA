@@ -13,7 +13,7 @@
       "root": ".",
       "entrypoint": "Dockerfile.livekit-worker",
       "instances": {
-        "bom1": 1
+        "iad1": 1
       },
       "resources": {
         "requests": {
