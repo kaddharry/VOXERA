@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
 import twilio from "twilio";
-import { buildConnectTwiml } from "../../../../lib/telephony/twilio";
+import { buildConnectTwiml, buildLivekitSipTwiml } from "../../../../lib/telephony/twilio";
 import { supabase } from "../../../../lib/db/supabase";
 import { acquireCallSlot, finishQueuedCall, releaseCallSlot } from "../../../../lib/telephony/call-coordination";
 import { verifyTwilioWebhook } from "../../../../lib/telephony/webhook-auth";
+import { lookupNumberCallEngine, resolveCallEngine } from "../../../../lib/telephony/call-engine";
 import { publicWebhookUrl, resolvePublicBaseUrl, resolveVoiceWebSocketUrl } from "../../../../lib/telephony/urls";
 
 export const dynamic = "force-dynamic";
@@ -57,6 +58,19 @@ export async function POST(req: NextRequest) {
       startedAt: Date.now(),
       queueWaitMs,
     }], { onConflict: "id" });
+
+    const engine = resolveCallEngine({ numberEngine: await lookupNumberCallEngine(params.To || "") });
+    if (engine === "livekit") {
+      return new NextResponse(
+        buildLivekitSipTwiml(
+          process.env.LIVEKIT_SIP_URI!,
+          params.To || "",
+          { clientId, agentId, patientId, caller: callerNumber },
+          { username: process.env.LIVEKIT_SIP_USERNAME, password: process.env.LIVEKIT_SIP_PASSWORD },
+        ),
+        { headers: { "Content-Type": "text/xml" } },
+      );
+    }
 
     // Media Stream identity is passed through documented <Parameter> values;
     // Twilio does not support query parameters on the Stream URL.

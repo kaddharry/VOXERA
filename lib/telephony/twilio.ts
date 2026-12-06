@@ -1,4 +1,5 @@
 import twilio from "twilio";
+import { CONTEXT_HEADER, encodeContextHeader } from "../livekit/call-context";
 
 const ACCOUNT_SID = process.env.TWILIO_ACCOUNT_SID || "";
 const AUTH_TOKEN = process.env.TWILIO_AUTH_TOKEN || "";
@@ -64,6 +65,26 @@ export function buildConnectTwiml(
     if (value) stream.parameter({ name, value });
   }
 
+  return response.toString();
+}
+
+/**
+ * TwiML that hands the call to LiveKit over SIP (the "livekit" call engine) instead of opening a Media Stream.
+ * `sipUri` is LiveKit's SIP endpoint (LIVEKIT_SIP_URI, e.g. "sip:abc123.sip.livekit.cloud"). The routing the webhook
+ * already resolved travels in an X-Voxera-Ctx header; the agent worker reads it back (lib/livekit/call-context.ts).
+ */
+export function buildLivekitSipTwiml(
+  sipUri: string,
+  dialedNumber: string,
+  ctx: { clientId: string; agentId?: string; patientId?: string; caller: string },
+  auth?: { username?: string; password?: string },
+): string {
+  const VoiceResponse = twilio.twiml.VoiceResponse;
+  const response = new VoiceResponse();
+  const host = sipUri.replace(/^sips?:/, "").replace(/;.*$/, "");
+  const target = `sip:${dialedNumber || "voxera"}@${host};transport=tcp?${CONTEXT_HEADER}=${encodeContextHeader(ctx)}`;
+  const dial = response.dial();
+  dial.sip(auth?.username ? { username: auth.username, password: auth.password ?? "" } : {}, target);
   return response.toString();
 }
 

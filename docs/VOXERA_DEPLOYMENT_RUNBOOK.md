@@ -177,6 +177,17 @@ Do this before applying anything.
 | `CREDENTIALS_ENCRYPTION_KEY` | If you use the feature | Yes | Generate: openssl rand -base64 32. If credentials were already saved without it, ask before setting it: changing the key makes them unreadable | Production | Encrypts tenants' stored integration credentials (falls back to a built-in key when unset, which is not secure). |
 | `RESEND_API_KEY` | If you use the feature | Yes | Resend → API Keys | Production | Sending email. |
 | `PLATFORM_ADMIN_EMAILS` | If you use the feature | No | Comma-separated emails | Production | Who may open /admin/tenants. |
+| `CALL_ENGINE` | Optional | No | custom (default) or livekit | Production, only if needed | Which calling engine answers calls. A phone number can override it. Setup: `docs/LIVEKIT_SETUP.md`. |
+| `LIVEKIT_URL` | Feature | No | LiveKit Cloud → Settings | LiveKit agent worker only | LiveKit server the agent worker connects to. |
+| `LIVEKIT_API_KEY` | Feature | Yes | LiveKit Cloud → Settings → Keys | LiveKit agent worker only | LiveKit agent worker login. |
+| `LIVEKIT_API_SECRET` | Feature | Yes | LiveKit Cloud → Settings → Keys | LiveKit agent worker only | LiveKit agent worker login. |
+| `LIVEKIT_SIP_URI` | Feature | No | LiveKit Cloud → Settings → SIP URI | Production, only if using LiveKit | Where Twilio sends the call. Unset = every call stays on the custom engine. |
+| `LIVEKIT_SIP_USERNAME` | Feature | No | The inbound trunk auth user | Production, only if using LiveKit | SIP login Twilio presents to LiveKit. |
+| `LIVEKIT_SIP_PASSWORD` | Feature | Yes | The inbound trunk auth password | Production, only if using LiveKit | SIP password Twilio presents to LiveKit. |
+| `LIVEKIT_AGENT_NAME` | Optional | No | Leave unset (voxera-agent) | LiveKit agent worker only | Name the worker registers under; the dispatch rule must match. |
+| `LIVEKIT_TEST_AGENT_ID` | Optional | No | An agent id | Local testing only | Agent a LiveKit Playground participant talks to. |
+| `LIVEKIT_TEST_PATIENT_ID` | Optional | No | A patient id | Local testing only | Patient a LiveKit Playground participant is treated as. |
+| `LIVEKIT_MIN_ENDPOINTING_MS` | Optional | No | Milliseconds (default 400) | LiveKit agent worker only | Silence before the livekit engine answers. |
 | `DEFAULT_CLIENT_ID` | Optional | No | A tenant's user id | Production, only if needed | Tenant for inbound calls to a number not assigned in Settings → Phone Numbers (default 'demo'). |
 | `FOLLOWUP_AMD` | Optional | No | Leave unset | Production, only if needed | 'off' turns off voicemail detection on follow-up calls (a paid Twilio feature). |
 | `GOOGLE_SERVICE_ACCOUNT_EMAIL` | If you use the feature | No | Google Cloud service account | Production | Google Calendar sync. |

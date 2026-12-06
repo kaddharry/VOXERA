@@ -1,4 +1,13 @@
+/** Which calling pipeline answers a call: the in-process Twilio Media Stream handler, or the LiveKit Agents worker. */
+export type CallEngine = "custom" | "livekit";
+
 export const CONFIG = {
+  // Global default call engine (CALL_ENGINE=custom|livekit). A phone number can override it
+  // (phone_numbers.callEngine, sql/migration_v38.sql); see lib/telephony/call-engine.ts.
+  // Anything but "livekit" means "custom", so a typo can never take calls off the proven path.
+  callEngine: {
+    default: (process.env.CALL_ENGINE?.trim().toLowerCase() === "livekit" ? "livekit" : "custom") as CallEngine,
+  },
   memory: {
     stmMaxTurns: 12,
     tierThresholds: { mtm: 0.3, ltm: 0.7 },

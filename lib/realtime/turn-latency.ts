@@ -5,12 +5,16 @@
  *   thinkMs    transcript -> first sentence from the model
  *   voiceMs    first sentence sent to speech synthesis -> first audio
  *   firstWordMs listenMs + thinkMs + voiceMs, end to end
+ *   sttToAudioMs final transcript -> first audio frame handed to the phone/transport (thinkMs + voiceMs, plus any
+ *               gap between them). The like-for-like number for comparing the "custom" and "livekit" engines:
+ *               it excludes the caller's own speech and the STT end-of-speech wait, which each engine tunes separately.
  */
 export interface TurnLatency {
   listenMs: number;
   thinkMs?: number;
   voiceMs?: number;
   firstWordMs?: number;
+  sttToAudioMs?: number;
   replyMs: number;
 }
 
@@ -53,6 +57,7 @@ export class TurnMarks {
       thinkMs: this.firstClauseAt ? this.firstClauseAt - this.transcriptAt : undefined,
       voiceMs: this.firstAudioAt && this.ttsSendAt ? this.firstAudioAt - this.ttsSendAt : undefined,
       firstWordMs: this.firstAudioAt ? this.firstAudioAt - this.stoppedAt : undefined,
+      sttToAudioMs: this.firstAudioAt ? this.firstAudioAt - this.transcriptAt : undefined,
       replyMs: Date.now() - this.transcriptAt,
     };
   }
