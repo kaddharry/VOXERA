@@ -7,5 +7,20 @@
       "path": "/api/cron/dispatch",
       "requestMethod": "GET"
     }
+  },
+  "daemons": {
+    "livekit_agent": {
+      "root": ".",
+      "entrypoint": "Dockerfile.livekit-worker",
+      "instances": {
+        "bom1": 1
+      },
+      "resources": {
+        "requests": {
+          "memory": "2Gi"
+        }
+      },
+      "terminationGracePeriodSeconds": 60
+    }
   }
 }
