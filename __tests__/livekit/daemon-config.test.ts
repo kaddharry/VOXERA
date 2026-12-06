@@ -20,4 +20,12 @@ describe("LiveKit worker daemon (vercel.json)", () => {
     expect(dockerfile).toMatch(/COPY lib/);
     expect(fs.existsSync(path.join(ROOT, "lib/livekit/agent.ts"))).toBe(true);
   });
+
+  it("sizes the worker for a 1 vCPU box: one warm job process, a long start window", () => {
+    // The SDK default (min(CPUs, 4) processes, 10 s to start) kills every call on a daemon.
+    const src = fs.readFileSync(path.join(ROOT, "lib/livekit/agent.ts"), "utf8");
+    expect(src).toMatch(/numIdleProcesses:\s*1\b/);
+    expect(src).toMatch(/initializeProcessTimeout:\s*60_000/);
+    expect(src).toMatch(/\.\.\.WORKER_RUNTIME_OPTIONS/);
+  });
 });
