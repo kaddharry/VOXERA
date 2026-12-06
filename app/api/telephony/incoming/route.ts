@@ -1,9 +1,10 @@
 import { NextRequest, NextResponse } from "next/server";
-import { buildConnectTwiml, buildEnqueueTwiml, buildRejectTwiml } from "../../../../lib/telephony/twilio";
+import { buildConnectTwiml, buildEnqueueTwiml, buildLivekitSipTwiml, buildRejectTwiml } from "../../../../lib/telephony/twilio";
 import { acquireCallSlot, enqueueCall } from "../../../../lib/telephony/call-coordination";
 import { verifyTwilioWebhook } from "../../../../lib/telephony/webhook-auth";
 import { reportMissingEnvOnce } from "../../../../lib/env";
 import { supabase } from "../../../../lib/db/supabase";
+import { lookupNumberCallEngine, resolveCallEngine } from "../../../../lib/telephony/call-engine";
 import { publicWebhookUrl, resolvePublicBaseUrl, resolveVoiceWebSocketUrl } from "../../../../lib/telephony/urls";
 
 export const dynamic = "force-dynamic";
@@ -120,6 +121,22 @@ export async function POST(req: NextRequest) {
     // Media Stream connection URL. The real source of truth is the
     // <Parameter> elements below, delivered via the "start" event.
     // const wsUrl = `${baseUrl.replace(/^https?/, "wss")}/api/telephony/stream?callSid=${callSid}&clientId=${clientId}&caller=${encodeURIComponent(callerNumber)}${agentId ? `&agentId=${agentId}` : ""}${patientId ? `&patientId=${patientId}` : ""}`;
+
+    // Which engine answers: the number's own setting, else CALL_ENGINE, else the custom Media Stream pipeline.
+    // On an outbound callback `From` is our number; on an inbound call it is `To`.
+    const engine = resolveCallEngine({ numberEngine: await lookupNumberCallEngine(queryClientId ? params.From || "" : toNumber) });
+    console.info(JSON.stringify({ service: "telephony", event: "call_engine_selected", callSid, engine }));
+    if (engine === "livekit") {
+      return new NextResponse(
+        buildLivekitSipTwiml(
+          process.env.LIVEKIT_SIP_URI!,
+          toNumber,
+          { clientId, agentId, patientId, caller: callerNumber },
+          { username: process.env.LIVEKIT_SIP_USERNAME, password: process.env.LIVEKIT_SIP_PASSWORD },
+        ),
+        { headers: { "Content-Type": "text/xml" } },
+      );
+    }
 
     const wsUrl = resolveVoiceWebSocketUrl(baseUrl);
     const statusCallbackUrl = publicWebhookUrl(baseUrl, "/api/telephony/stream-status");

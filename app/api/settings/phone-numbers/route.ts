@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "../../../../lib/db/server";
+import { parseCallEngine } from "../../../../lib/telephony/call-engine";
 import { getTenantIdForUser, listAgentsForTenant } from "../../../../lib/db/agents";
 
 export const dynamic = "force-dynamic";
@@ -79,7 +80,7 @@ export async function POST(request: NextRequest) {
  * PATCH /api/settings/phone-numbers
  *
  * Updates which agent handles a number's inbound calls (or toggles it
- * active/inactive). Body: { id: number, agentId?: string | null, active?: boolean }
+ * active/inactive, or picks its calling engine). Body: { id: number, agentId?: string | null, active?: boolean, callEngine?: "custom" | "livekit" | null }
  */
 export async function PATCH(request: NextRequest) {
   const supabase = await createClient();
@@ -97,6 +98,12 @@ export async function PATCH(request: NextRequest) {
   const updates: Record<string, unknown> = {};
   if ("agentId" in body) updates.agentId = body.agentId ? String(body.agentId) : null;
   if ("active" in body) updates.active = !!body.active;
+  // null/"" = follow the global CALL_ENGINE; otherwise "custom" or "livekit" (needs sql/migration_v38.sql).
+  if ("callEngine" in body) {
+    const engine = body.callEngine ? parseCallEngine(body.callEngine) : null;
+    if (body.callEngine && !engine) return NextResponse.json({ error: 'callEngine must be "custom", "livekit" or null' }, { status: 400 });
+    updates.callEngine = engine;
+  }
 
   const { data, error } = await supabase
     .from("phone_numbers")

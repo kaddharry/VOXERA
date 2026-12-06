@@ -1,4 +1,5 @@
 import { CallerSoundClock, TurnMarks } from "../realtime/turn-latency";
+import { recordTurnLatency } from "../realtime/latency-stats";
 import { normalizeTranscript } from "../agent/transcript-language";
 import { detectLanguageRequest, type RequestedLanguage } from "../agent/language-request";
 import { emitSessionEvent } from "../realtime/emitter";
@@ -1010,8 +1011,9 @@ export class TelephonyStreamHandler {
           if (slot.generation !== this.generation) return; // stale — barge-in happened
           const first = marks?.firstAudio();
           if (first) {
-            console.log(`[Latency] ${this.callSid}: listen ${first.listenMs}ms · think ${first.thinkMs ?? "-"}ms · voice ${first.voiceMs ?? "-"}ms · FIRST WORD ${first.firstWordMs}ms${slot.speculative ? " (preemptive)" : ""}`);
-            void emitSessionEvent(this.sessionId, "latency", { ...first, preemptive: slot.speculative } as unknown as Record<string, unknown>);
+            console.log(`[Latency] engine=custom ${this.callSid}: listen ${first.listenMs}ms · think ${first.thinkMs ?? "-"}ms · voice ${first.voiceMs ?? "-"}ms · STT→AUDIO ${first.sttToAudioMs}ms · FIRST WORD ${first.firstWordMs}ms${slot.speculative ? " (preemptive)" : ""}`);
+            recordTurnLatency("custom", first);
+            void emitSessionEvent(this.sessionId, "latency", { ...first, engine: "custom", preemptive: slot.speculative } as unknown as Record<string, unknown>);
           }
           this.ledger.audio(audioChunk.length);
           this.sendAudioChunkToTwilio(audioChunk);
