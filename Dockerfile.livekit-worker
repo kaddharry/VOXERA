@@ -4,6 +4,12 @@ FROM node:24-slim
 WORKDIR /app
 ENV NODE_ENV=production
 
+# node:*-slim ships no system CA bundle. LiveKit's native WebRTC library (Rust, rustls-native-certs) reads
+# /etc/ssl/certs/ca-certificates.crt to open its TLS signalling connection; without it every job fails
+# in Room.connect with "no native root CA certificates found" (Node's own HTTPS has built-in roots, so the
+# worker still registers and the failure only shows per call).
+RUN apt-get update && apt-get install -y --no-install-recommends ca-certificates && rm -rf /var/lib/apt/lists/*
+
 COPY package.json package-lock.json* ./
 RUN npm ci
 
