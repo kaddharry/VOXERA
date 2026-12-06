@@ -1,0 +1,13 @@
+# LiveKit voice-agent worker, run as a Vercel Daemon (see vercel.json "daemons"). It only makes outbound
+# connections (to LiveKit Cloud, Deepgram, the LLM and Supabase) and pulls call jobs from LiveKit, so it needs no inbound traffic.
+FROM node:24-slim
+WORKDIR /app
+ENV NODE_ENV=production
+
+COPY package.json package-lock.json* ./
+RUN npm ci
+
+COPY tsconfig.json ./
+COPY lib ./lib
+
+CMD ["npx", "tsx", "lib/livekit/agent.ts", "start"]
