@@ -113,6 +113,17 @@ export default defineAgent({
   },
 });
 
+/**
+ * Worker options sized for a small cloud box (a Vercel Daemon has 1 vCPU / 2 GiB). The SDK's production
+ * defaults pre-start min(CPUs, 4) job processes, each compiling this TypeScript and loading the Silero
+ * model, with only 10 s to finish: on 1 vCPU that times out or runs out of memory, and every call then
+ * fails with "agent ended before it joined". One warm process with a 60 s start window fits.
+ */
+export const WORKER_RUNTIME_OPTIONS = {
+  numIdleProcesses: 1,
+  initializeProcessTimeout: 60_000,
+} as const;
+
 if (process.argv[1] && fileURLToPath(import.meta.url) === process.argv[1]) {
-  cli.runApp(new ServerOptions({ agent: fileURLToPath(import.meta.url), agentName: LIVEKIT_AGENT_NAME }));
+  cli.runApp(new ServerOptions({ agent: fileURLToPath(import.meta.url), agentName: LIVEKIT_AGENT_NAME, ...WORKER_RUNTIME_OPTIONS }));
 }
