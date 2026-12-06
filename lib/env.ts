@@ -79,6 +79,8 @@ export const ENV_SPEC: EnvVar[] = [
   { name: "LIVEKIT_SIP_USERNAME", level: "feature", secret: false, source: "The --auth-user you gave the LiveKit inbound trunk", purpose: "SIP login Twilio presents to LiveKit." },
   { name: "LIVEKIT_SIP_PASSWORD", level: "feature", secret: true, source: "The --auth-pass you gave the LiveKit inbound trunk", purpose: "SIP password Twilio presents to LiveKit." },
   { name: "LIVEKIT_AGENT_NAME", level: "optional", secret: false, source: "Leave unset (voxera-agent)", purpose: "Name the agent worker registers under; the LiveKit dispatch rule must use the same one." },
+  { name: "LIVEKIT_TEST_AGENT_ID", level: "optional", secret: false, source: "An agent id from Agent Builder", purpose: "Developer testing only: the agent a LiveKit Playground (non-phone) participant talks to." },
+  { name: "LIVEKIT_TEST_PATIENT_ID", level: "optional", secret: false, source: "A patient id from the roster", purpose: "Developer testing only: the patient a LiveKit Playground participant is treated as." },
   { name: "LIVEKIT_MIN_ENDPOINTING_MS", level: "optional", secret: false, source: "Milliseconds (default 400)", purpose: "Silence after the caller stops before the livekit engine answers. Lower = faster but may cut in on a pause." },
   { name: "DEFAULT_CLIENT_ID", level: "optional", secret: false, source: "A tenant's user id", purpose: "Tenant for inbound calls to a number not assigned in Settings → Phone Numbers (default 'demo')." },
   { name: "FOLLOWUP_AMD", level: "optional", secret: false, source: "Leave unset", purpose: "'off' turns off voicemail detection on follow-up calls (a paid Twilio feature)." },
