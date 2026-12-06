@@ -87,12 +87,10 @@ Send `"callEngine": null` to follow the global setting again. To flip everything
    | `DEEPGRAM_API_KEY` | worker | same key the web app uses |
    | Supabase, LLM keys (`GROQ_API_KEYS`, …) | worker | same values as the web app — the worker runs `handleTurn()` itself |
 
-7. **Run the worker.** It is a separate long-lived Node process (the LiveKit SDK may require Node 22+; check `npm ls @livekit/agents` engines) (the web app on Vercel cannot host it):
-   ```bash
-   npm run livekit:agent:dev   # local, with your .env.local
-   npm run livekit:agent       # production (start mode)
-   ```
-   Host it anywhere that runs Node continuously (the same ECS/VM as `custom-server.ts`, Fly, Railway, or LiveKit's own agent hosting). Run at least two copies for redundancy; LiveKit load-balances jobs between them.
+7. **The worker starts with the backend.** `custom-server.ts` starts the LiveKit agent worker as a child process whenever `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are set in the **backend's** environment (the container/host that runs `custom-server.ts`, not Vercel's web functions), and restarts it if it crashes. Deploying the backend therefore deploys the agent. Look for `[LiveKit] agent worker started` in the logs, and for `registered worker` from LiveKit.
+   - The Docker image now uses Node 24 (the version the worker was tested on). Allow roughly 300-500 MB extra memory per backend task for the worker (VAD model).
+   - To run the worker on its own host instead, set `LIVEKIT_WORKER=off` on the backend and run `npm run livekit:agent` there. Locally: `npm run livekit:agent:dev`.
+   - If the web app is only on Vercel and the backend is somewhere else, set the three `LIVEKIT_*` values in **both** places.
 
 ## D. Test it
 
