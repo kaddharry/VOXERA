@@ -18,6 +18,8 @@ describe("LiveKit worker daemon (vercel.json)", () => {
     const dockerfile = fs.readFileSync(path.join(ROOT, daemon.entrypoint), "utf8");
     expect(dockerfile).toMatch(/lib\/livekit\/agent\.ts.*start/);
     expect(dockerfile).toMatch(/COPY lib/);
+    // The native WebRTC library needs the system CA bundle, which slim images lack.
+    expect(dockerfile).toMatch(/apt-get install[^\n]*ca-certificates/);
     expect(fs.existsSync(path.join(ROOT, "lib/livekit/agent.ts"))).toBe(true);
   });
 
