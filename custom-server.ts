@@ -11,6 +11,7 @@ import { startSchedulerPolling } from "./lib/scheduler/dispatcher";
 import { recoverTelephonyState } from "./lib/telephony/call-coordination";
 import { runDueJobs } from "./lib/jobs/background-jobs";
 import { POST_CALL_JOB, runPostCallJob } from "./lib/telephony/post-call";
+import { startLivekitWorker } from "./lib/livekit/worker-supervisor";
 
 // Kicked off as early as possible in process lifetime — see warmup.ts's doc
 // comment. Not awaited: server startup shouldn't block on it, but starting
@@ -130,6 +131,8 @@ app.prepare().then(() => {
     // Node process the app has, so this is where any durable polling loop
     // belongs, same reasoning as the WebSocket upgrade handler above.
     startSchedulerPolling();
+    // LiveKit voice-agent worker, when LIVEKIT_* is configured: deploys and restarts with this server.
+    startLivekitWorker();
     // Same recovery the Vercel cron runs (/api/cron/dispatch): expired call
     // slots, abandoned queue entries, unfinished after-call jobs. All state
     // is in Postgres, so this behaves exactly like production.

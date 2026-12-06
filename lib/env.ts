@@ -81,6 +81,7 @@ export const ENV_SPEC: EnvVar[] = [
   { name: "LIVEKIT_AGENT_NAME", level: "optional", secret: false, source: "Leave unset (voxera-agent)", purpose: "Name the agent worker registers under; the LiveKit dispatch rule must use the same one." },
   { name: "LIVEKIT_TEST_AGENT_ID", level: "optional", secret: false, source: "An agent id from Agent Builder", purpose: "Developer testing only: the agent a LiveKit Playground (non-phone) participant talks to." },
   { name: "LIVEKIT_TEST_PATIENT_ID", level: "optional", secret: false, source: "A patient id from the roster", purpose: "Developer testing only: the patient a LiveKit Playground participant is treated as." },
+  { name: "LIVEKIT_WORKER", level: "optional", secret: false, source: "Leave unset; 'off' to not start the worker here", purpose: "The backend starts the LiveKit agent worker itself when LIVEKIT_* is set. 'off' disables that, for a setup where the worker runs on its own host." },
   { name: "LIVEKIT_MIN_ENDPOINTING_MS", level: "optional", secret: false, source: "Milliseconds (default 400)", purpose: "Silence after the caller stops before the livekit engine answers. Lower = faster but may cut in on a pause." },
   { name: "DEFAULT_CLIENT_ID", level: "optional", secret: false, source: "A tenant's user id", purpose: "Tenant for inbound calls to a number not assigned in Settings → Phone Numbers (default 'demo')." },
   { name: "FOLLOWUP_AMD", level: "optional", secret: false, source: "Leave unset", purpose: "'off' turns off voicemail detection on follow-up calls (a paid Twilio feature)." },
