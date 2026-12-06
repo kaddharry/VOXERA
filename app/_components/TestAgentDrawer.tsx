@@ -774,6 +774,15 @@ export function TestAgentDrawer() {
       await room.connect(data.url, data.token);
       await room.localParticipant.setMicrophoneEnabled(!micMuted);
       setStatus("listening");
+      // The agent worker joins the room within a second or two; if it never does, say so instead of sitting silent.
+      setTimeout(() => {
+        if (lkRoomRef.current === room && room.remoteParticipants.size === 0) {
+          setError("The LiveKit agent did not join. Check that the agent worker (npm run livekit:agent) is running and uses the same LiveKit project.");
+          setStatus("error");
+          void room.disconnect();
+          lkRoomRef.current = null;
+        }
+      }, 15000);
     } catch (e) {
       setError(e instanceof Error ? e.message : "Could not start the LiveKit call.");
       setStatus("error");
