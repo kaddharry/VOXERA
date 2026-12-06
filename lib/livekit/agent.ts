@@ -22,6 +22,7 @@ import { TurnMarks } from "../realtime/turn-latency";
 import { resolveCallContext } from "./call-context";
 import { LivekitTurnBridge } from "./turn-bridge";
 import { lastUserText } from "./chat-text";
+import { installCrashReporter, reportWorkerCrash } from "./crash-report";
 import { VoxeraPlaceholderLLM } from "./placeholder-llm";
 
 export const LIVEKIT_AGENT_NAME = process.env.LIVEKIT_AGENT_NAME || "voxera-agent";
@@ -29,11 +30,24 @@ const MIN_ENDPOINTING_MS = Number(process.env.LIVEKIT_MIN_ENDPOINTING_MS) || 400
 
 export default defineAgent({
   prewarm: async (proc: JobProcess) => {
-    proc.userData.vad = await silero.VAD.load();
+    installCrashReporter("job");
+    try {
+      proc.userData.vad = await silero.VAD.load();
+    } catch (err) {
+      // Silero runs on onnxruntime's native library. If it cannot load on this host, calls still work:
+      // entry() falls back to Deepgram's own end-of-speech detection instead of VAD.
+      console.error(JSON.stringify({ service: "livekit", event: "vad_load_failed", error: String(err) }));
+      await reportWorkerCrash("vad", err);
+    }
   },
 
   entry: async (ctx: JobContext) => {
-    await ctx.connect();
+    try {
+      await ctx.connect();
+    } catch (err) {
+      await reportWorkerCrash("connect", err);
+      throw err;
+    }
     const participant = await ctx.waitForParticipant();
     const call = await resolveCallContext(participant.attributes ?? {});
     console.info(JSON.stringify({ service: "livekit", event: "call_started", callSid: call.callSid, sessionId: call.sessionId, clientId: call.clientId, agentId: call.agentId ?? null }));
@@ -77,13 +91,15 @@ export default defineAgent({
       },
     });
 
+    const vad = ctx.proc.userData.vad as silero.VAD | undefined;
     const session = new voice.AgentSession({
-      vad: ctx.proc.userData.vad as silero.VAD,
+      ...(vad ? { vad } : {}),
       llm: new VoxeraPlaceholderLLM(),
       stt: new deepgram.STT({ model: "nova-3", language: "multi" }),
       tts: new deepgram.TTS({ model: resolveVoiceModel(agentInfo?.voice_persona ?? undefined) }),
       turnHandling: {
-        turnDetection: "vad",
+        // Without Silero (it failed to load in prewarm), use Deepgram's end-of-speech events instead.
+        turnDetection: vad ? "vad" : "stt",
         endpointing: { mode: "fixed", minDelay: MIN_ENDPOINTING_MS },
         // handleTurn() writes memory/history and can run tools; it must only run for turns the caller really finished.
         preemptiveGeneration: { enabled: false },
