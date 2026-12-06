@@ -52,6 +52,8 @@ Send `"callEngine": null` to follow the global setting again. To flip everything
 
 1. **Create a LiveKit Cloud project** at cloud.livekit.io. From *Settings* copy: the WebSocket URL, an API key + secret, and the **SIP URI** (`sip:xxxx.sip.livekit.cloud`).
 2. **Apply the database migration:** run `sql/migration_v38.sql` in the Supabase SQL editor.
+> **No `lk` CLI?** `npx tsx --env-file=.env.local scripts/livekit_sip_setup.ts +1555... ` creates steps 3 and 4 (trunk + dispatch rule) via the SDK, idempotently, and writes generated SIP credentials to the file in `SIP_CREDS_OUT`.
+
 3. **Create the LiveKit inbound trunk.** Install the `lk` CLI and run `lk cloud auth`, then create `inbound-trunk.json`:
    ```json
    { "trunk": { "name": "voxera-twilio-inbound", "numbers": ["+15551234567"],
@@ -89,7 +91,7 @@ Send `"callEngine": null` to follow the global setting again. To flip everything
 
 7. **The worker starts with the backend.** `custom-server.ts` starts the LiveKit agent worker as a child process whenever `LIVEKIT_URL`, `LIVEKIT_API_KEY` and `LIVEKIT_API_SECRET` are set in the **backend's** environment (the container/host that runs `custom-server.ts`, not Vercel's web functions), and restarts it if it crashes. Deploying the backend therefore deploys the agent. Look for `[LiveKit] agent worker started` in the logs, and for `registered worker` from LiveKit.
    - The Docker image now uses Node 24 (the version the worker was tested on). Allow roughly 300-500 MB extra memory per backend task for the worker (VAD model).
-   - **On Vercel (this project):** the worker runs as a **Vercel Daemon** declared in `vercel.json` (`daemons.livekit_agent`, image from `Dockerfile.livekit-worker`, region `bom1` to sit next to LiveKit's India media node). Vercel's web functions never run `custom-server.ts`, so the auto-start above does not apply there. Daemons are in public beta and **start only on production deployments, never previews**; the `LIVEKIT_*`, Supabase, Deepgram and LLM variables must be set for the **Production** environment. Check `vercel daemons ls` / the project's **Daemons** tab for the instance, and Logs (source `daemon`) for `registered worker`. Hobby plans have small monthly memory quotas; the worker runs continuously.
+   - **On Vercel (this project):** the worker runs as a **Vercel Daemon** declared in `vercel.json` (`daemons.livekit_agent`, image from `Dockerfile.livekit-worker`, region `iad1`, the region Vercel documents for daemons; `bom1` is not confirmed as a daemon region). Vercel's web functions never run `custom-server.ts`, so the auto-start above does not apply there. Daemons are in public beta and **start only on production deployments, never previews**; the `LIVEKIT_*`, Supabase, Deepgram and LLM variables must be set for the **Production** environment. Check `vercel daemons ls` / the project's **Daemons** tab for the instance, and Logs (source `daemon`) for `registered worker`. Hobby teams get only 420 GB-hours of provisioned memory a month, which a continuously running 2 GiB worker uses up in about 9 days, after which Vercel stops the daemon; always-on needs Pro.
    - To run the worker on its own host instead, set `LIVEKIT_WORKER=off` on the backend and run `npm run livekit:agent` there. Locally: `npm run livekit:agent:dev`.
    - If the web app is only on Vercel and the backend is somewhere else, set the three `LIVEKIT_*` values in **both** places.
 
